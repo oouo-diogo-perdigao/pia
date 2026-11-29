@@ -31,6 +31,7 @@ REQUIRED = {
     BUNDLE,
     "src/pia/assets/workspace.css",
     "src/launcher.py",
+    "src/updater.py",
     "packaging/bootstrap.py",
     "README.md",
     "pyproject.toml",

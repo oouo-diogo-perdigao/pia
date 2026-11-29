@@ -16,8 +16,10 @@ if [[ ! -f $payload ]]; then
   exit 1
 fi
 
-work=$(mktemp -d "$dist/.deb-build.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+# WSL checkouts on a Windows volume cannot represent Debian control permissions.
+work=$(mktemp -d "${TMPDIR:-/tmp}/pia-deb.XXXXXX")
+output=
+trap 'rm -rf -- "$work"; if [[ -n $output ]]; then rm -f -- "$output"; fi' EXIT
 package="$work/package"
 base="$package/usr/share/pia"
 install -d -m 0755 "$package/DEBIAN" "$base/seed" "$base/tools"
@@ -54,4 +56,7 @@ chmod 0755 "$base/tools/uv"
 
 filename="pia_${version}_amd64.deb"
 dpkg-deb --root-owner-group --build "$package" "$work/$filename"
-mv -fT -- "$work/$filename" "$dist/$filename"
+# Publish on the destination filesystem only after the complete copy succeeds.
+output=$(mktemp "$dist/.$filename.XXXXXX")
+install -m 0644 "$work/$filename" "$output"
+mv -fT -- "$output" "$dist/$filename"
