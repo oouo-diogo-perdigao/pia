@@ -55,6 +55,156 @@ export const AUDIO_NUMERIC_KEYS = [
   "true_peak_db",
 ];
 
+export function formatSessionCode(season, episode) {
+  const seasonNumber = parseIntegerInput(season);
+  const episodeNumber = parseIntegerInput(episode);
+  if (
+    !seasonNumber.ok ||
+    !episodeNumber.ok ||
+    seasonNumber.value < 0 ||
+    episodeNumber.value < 0
+  ) {
+    return "";
+  }
+  const pad = (value) => String(value).padStart(2, "0");
+  return `S${pad(seasonNumber.value)}E${pad(episodeNumber.value)}`;
+}
+
+export function publicationUrl(value) {
+  const url = typeof value === "string" ? value.trim() : "";
+  if (!/^https?:[/][/]/i.test(url)) return "";
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname && !parsed.username && !parsed.password) {
+      return parsed.href;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+const sessionText = (value) => (typeof value === "string" ? value.trim() : "");
+function sessionDate(session) {
+  const timestamp = Date.parse(session.publishedAt);
+  return Number.isFinite(timestamp) ? timestamp : -Infinity;
+}
+
+function normalizeProcessedSession(item) {
+  if (!item || typeof item !== "object") return null;
+  const title = sessionText(item.title) || sessionText(item.winnerTitle);
+  if (!title) return null;
+  const links = Object.fromEntries(
+    Object.entries(item.links || {})
+      .map(([name, value]) => [name, publicationUrl(value)])
+      .filter(([, url]) => url),
+  );
+  return {
+    id: sessionText(item.id),
+    title,
+    campaign: sessionText(item.campaign),
+    season: parseIntegerInput(item.season).value,
+    episode: parseIntegerInput(item.episode).value,
+    source: item.source === "server" ? "server" : "local",
+    destination: sessionText(item.destination),
+    publishedAt: sessionText(item.publishedAt),
+    links,
+  };
+}
+
+function sessionIdentities(session) {
+  const keys = [];
+  const mp3 = session.links.MP3 || session.links.mp3;
+  if (session.id) keys.push(`id:${session.id}`);
+  if (mp3) keys.push(`mp3:${mp3}`);
+  const code = formatSessionCode(session.season, session.episode);
+  if (session.campaign && code) {
+    keys.push(
+      JSON.stringify([
+        session.campaign.toLowerCase(),
+        code,
+        session.title.toLowerCase(),
+      ]),
+    );
+  }
+  return keys;
+}
+
+export function mergeProcessedSessions(...lists) {
+  const sessions = lists
+    .flat()
+    .map(normalizeProcessedSession)
+    .filter(Boolean)
+    .sort((left, right) => sessionDate(right) - sessionDate(left));
+  let groups = [];
+  for (const session of sessions) {
+    const identities = sessionIdentities(session);
+    const matches = groups.filter(({ keys }) =>
+      identities.some((key) => keys.has(key)),
+    );
+    if (!matches.length) {
+      groups.push({ session, keys: new Set(identities) });
+      continue;
+    }
+    const [first, ...duplicates] = matches;
+    for (const other of [...duplicates, { session, keys: identities }]) {
+      for (const key of other.keys) first.keys.add(key);
+      const older = other.session;
+      first.session.links = { ...older.links, ...first.session.links };
+      for (const field of ["id", "campaign", "destination", "publishedAt"]) {
+        if (!first.session[field]) first.session[field] = older[field];
+      }
+      for (const field of ["season", "episode"]) {
+        if (!Number.isFinite(first.session[field])) {
+          first.session[field] = older[field];
+        }
+      }
+    }
+    groups = groups.filter((group) => !duplicates.includes(group));
+  }
+  return groups.map(({ session }) => session);
+}
+
+export function processedHistoryResult(previous, response) {
+  if (
+    !Array.isArray(response?.local_sessions) ||
+    !Array.isArray(response?.server_sessions)
+  ) {
+    // Sem confirmação do pareamento atual, só os dados locais podem permanecer.
+    return {
+      localSessions: previous.localSessions,
+      serverSessions: [],
+      serverScope: "",
+      error: previous.localSessions.length ? "refresh" : "initial",
+    };
+  }
+
+  const serverScope = response.server_scope || "";
+  const reuseServer =
+    !response.server_connected &&
+    response.server_retryable &&
+    serverScope &&
+    serverScope === previous.serverScope;
+  const localSessions = response.local_error
+    ? previous.localSessions
+    : response.local_sessions;
+  const serverSessions = response.server_connected
+    ? response.server_sessions
+    : reuseServer
+      ? previous.serverSessions
+      : [];
+  let error = "";
+  if (response.server_error || response.local_error) {
+    if (reuseServer && serverSessions.length) {
+      error = "refresh";
+    } else {
+      error =
+        localSessions.length || serverSessions.length ? "partial" : "initial";
+    }
+  }
+  return { localSessions, serverSessions, serverScope, error };
+}
+
 let uidCounter = 0;
 export function nextUid(prefix = "item") {
   uidCounter += 1;

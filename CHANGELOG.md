@@ -5,6 +5,11 @@
 ### Changed
 - O seletor de servidores e canais do Discord no Podcast Automation orienta a vinculação pelo comando `/bless`.
 
+## 0007 — Processamento de podcasts e histórico de publicações
+
+- O worker informa o progresso da transcrição por faixa, gera legendas e resumos antes da enquete e oferece três sugestões de título. Ao publicar, fixa a numeração do episódio no feed e a preserva em novas tentativas.
+- A aba Principal reúne as sessões publicadas localmente e na conta pareada, com destino e links disponíveis. Os controles do Craig ficam logo abaixo e continuam disponíveis durante falhas de sincronização.
+
 ## [0003 - Worker Python de Podcast em Duas Fases (Plano Pro / Enquete)] - 2026-11-19
 
 ### Added

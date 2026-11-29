@@ -1,6 +1,7 @@
 """Podcast's web API. The PIA host only discovers and dispatches app actions."""
 
 import copy
+from hmac import digest as hmac_digest
 import json
 import math
 from pathlib import Path
@@ -14,6 +15,10 @@ from src.user_paths import user_path
 from .pipeline import initial, apply
 from . import power
 from .recording_queue import pending_files
+from .src.podcast_automation.processed_history import (
+    load_local_history,
+    merge_processed_sessions,
+)
 
 ROOT = Path(__file__).resolve().parent
 SUPPORTED_LLM_PROVIDERS = {
@@ -30,6 +35,7 @@ SUPPORTED_LLM_PROVIDERS = {
 _latest = None
 _tasks = {}
 _lock = threading.Lock()
+_history_scope_key = secrets.token_bytes(32)
 
 _APP_SETTINGS_DEFAULTS = {
     "POLL_INTERVAL_SECONDS": 600,
@@ -496,8 +502,77 @@ def _validate_campaign_patch(payload: dict) -> dict:
     return validated
 
 
+def _history_pairing_scope(remote):
+    try:
+        base, device_token = remote.device_base()
+    except (OSError, ValueError):
+        return ""
+    # Identificador apenas para comparação neste processo. Nunca retorna o token.
+    pairing = f"{base}\0{device_token}".encode()
+    return hmac_digest(_history_scope_key, pairing, "sha256").hex()
+
+
+def _processed_sessions():
+    from Plugins.Connectors.pia_server import remote
+
+    local_items, remote_items = [], []
+    local_error = server_error = ""
+    server_connected = server_retryable = False
+    try:
+        local_items = load_local_history()
+    except (OSError, ValueError):
+        local_error = "Não foi possível ler o histórico local."
+
+    scope = _history_pairing_scope(remote)
+    if scope:
+        try:
+            response = remote.device_call("GET", "podcast/sessions", timeout=5)
+            sessions = response.get("sessions") if isinstance(response, dict) else None
+            if not isinstance(sessions, list):
+                raise ValueError("Resposta inválida do histórico.")
+            remote_items = sessions
+            server_connected = True
+        except remote.DeviceApiError as exc:
+            if exc.status in (401, 403) or exc.code == "pia_server_unpaired":
+                scope = ""
+                server_error = "A PIA Server recusou o pareamento deste dispositivo."
+            elif exc.status == 404:
+                server_error = "O histórico da PIA Server ainda não está disponível."
+            else:
+                server_retryable = (
+                    exc.code == "pia_server_unreachable"
+                    or exc.status is None
+                    or exc.status in (408, 425, 429)
+                    or exc.status >= 500
+                )
+                server_error = "Não foi possível consultar o histórico da PIA Server."
+        except (OSError, ValueError):
+            server_retryable = True
+            server_error = "Não foi possível consultar o histórico da PIA Server."
+
+        if scope and _history_pairing_scope(remote) != scope:
+            # O pedido pode ter terminado depois de uma troca de conta.
+            scope = ""
+            remote_items = []
+            server_connected = server_retryable = False
+            server_error = "O pareamento da PIA Server mudou. Atualize o histórico."
+
+    return {
+        "sessions": merge_processed_sessions(local_items, remote_items),
+        "local_sessions": merge_processed_sessions(local_items, []),
+        "server_sessions": merge_processed_sessions([], remote_items),
+        "server_connected": server_connected,
+        "server_error": server_error,
+        "server_retryable": server_retryable,
+        "server_scope": scope,
+        **({"local_error": local_error} if local_error else {}),
+    }
+
+
 def handle(action, data, context):
     global _latest
+    if action == "processed-sessions":
+        return _processed_sessions()
     if action == "pending-preview":
         config = handle("config", {}, context)
         options = {
@@ -764,6 +839,9 @@ def handle(action, data, context):
                         if line.startswith("@@CRAIG "):
                             try:
                                 event = json.loads(line[len("@@CRAIG ") :])
+                                if event.get("kind") == "session_processed":
+                                    job.emit("processed-session", session=event.get("session"))
+                                    continue
                                 apply(record["pipeline"], event)
                                 job.emit(
                                     "pipeline",
