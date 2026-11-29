@@ -9,7 +9,11 @@ from pathlib import Path, PurePosixPath
 def extract(archive: Path, destination: Path, version: str) -> None:
     def release_member(info: tarfile.TarInfo, dest: str) -> tarfile.TarInfo:
         path = PurePosixPath(info.name)
-        if path.is_absolute() or ".." in path.parts or not (info.isfile() or info.isdir()):
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or not (info.isfile() or info.isdir())
+        ):
             raise tarfile.FilterError(f"Entrada inválida no payload: {info.name!r}")
         member = tarfile.data_filter(info, dest)
         mode = 0o755 if member.isdir() or (member.mode or 0) & 0o111 else 0o644
@@ -19,9 +23,15 @@ def extract(archive: Path, destination: Path, version: str) -> None:
         payload.extractall(destination, filter=release_member)
 
     required_files = (
-        "release.json", "README.md", "pyproject.toml", "uv.lock",
-        "packaging/bootstrap.py", "src/launcher.py", "src/updater.py",
-        "src/pia/assets/workspace.js", "src/pia/assets/workspace.css",
+        "release.json",
+        "README.md",
+        "pyproject.toml",
+        "uv.lock",
+        "packaging/bootstrap.py",
+        "src/launcher.py",
+        "src/updater.py",
+        "src/pia/assets/workspace.js",
+        "src/pia/assets/workspace.css",
     )
     for relative in required_files:
         member = destination / relative

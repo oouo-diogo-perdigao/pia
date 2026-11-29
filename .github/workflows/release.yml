@@ -36,6 +36,7 @@ jobs:
         working-directory: src/pia/frontend
         run: |
           npm ci
+          npm run lint
           npm test
           npm run build
       - name: Construir e conferir o pacote de atualização e o Debian
@@ -55,7 +56,12 @@ jobs:
           test "$(dpkg-deb -f "$deb" Version)" = "$VERSION"
           test "$(dpkg-deb -f "$deb" Architecture)" = amd64
           dpkg-deb -x "$deb" "$RUNNER_TEMP/pia-deb"
+          dpkg-deb --control "$deb" "$RUNNER_TEMP/pia-control"
+          for script in postinst prerm; do
+            test "$(stat -c '%a' "$RUNNER_TEMP/pia-control/$script")" = 755
+          done
           test -x "$RUNNER_TEMP/pia-deb/usr/bin/pia"
+          test -f "$RUNNER_TEMP/pia-deb/usr/share/applications/pia.desktop"
           mapfile -t bundles < <(find "$RUNNER_TEMP/pia-deb/usr/share/pia" -type f -path "*/$bundle_path")
           test "${#bundles[@]}" -eq 1
           printf '%s  %s\n' "$checksum" "${bundles[0]}" | sha256sum -c -
