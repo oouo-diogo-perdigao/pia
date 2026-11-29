@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ROOT / "tests/fixtures/packaged_updater"
@@ -116,6 +117,37 @@ class PackagedFixtureTests(unittest.TestCase):
             {"valid": "0.2.1", "bad-hash": "0.2.1", "fail-before-ready": "0.2.2"},
         )
         self.assertEqual(inventory["source_feature"], "b" * 40)
+
+    def test_extracted_bundle_creates_runs_and_keeps_each_execution_separate(self):
+        _, bundle = self.build("0.2.0")
+        archive = self.root / "portable.zip"
+        with zipfile.ZipFile(archive, "w") as output:
+            for path in bundle.rglob("*"):
+                relative = path.relative_to(bundle)
+                if path.is_file() and "runs" not in relative.parts:
+                    output.write(path, relative.as_posix())
+        extracted = self.root / "extracted"
+        with zipfile.ZipFile(archive) as output:
+            output.extractall(extracted)
+        self.assertFalse((extracted / "runs").exists())
+        qa.verify(extracted)
+        first, first_root = qa.minimal_home(extracted, "valid")
+        sentinel = first_root / "preserved.txt"
+        sentinel.write_text("first execution")
+        second, second_root = qa.minimal_home(extracted, "valid")
+        self.assertNotEqual(first_root, second_root)
+        self.assertEqual(sentinel.read_text(), "first execution")
+        self.assertTrue(first.home.is_relative_to(extracted / "runs"))
+        self.assertTrue(second.home.is_relative_to(extracted / "runs"))
+        session = qa.new_session(extracted, first.home, "valid")
+        next_session = qa.new_session(extracted, first.home, "valid")
+        self.assertNotEqual(session.parent, next_session.parent)
+        self.assertTrue(session.exists())
+        self.assertTrue(next_session.exists())
+        with patch.object(qa.subprocess, "Popen") as spawn:
+            with self.assertRaisesRegex(ValueError, "minimal fixture"):
+                qa.desktop(extracted, first.home, "valid")
+            spawn.assert_not_called()
 
     def test_source_and_generated_tampering_are_rejected(self):
         source = source_dist(self.root / "source", "0.1.988")

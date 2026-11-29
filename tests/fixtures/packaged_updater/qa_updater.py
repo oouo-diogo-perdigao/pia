@@ -307,6 +307,14 @@ def register_home(bundle, home, runtime_kind):
     )
 
 
+def new_run(bundle, prefix):
+    runs = Path(bundle).resolve() / "runs"
+    runs.mkdir(exist_ok=True)
+    directory = runs / (prefix + "-" + uuid.uuid4().hex[:10])
+    directory.mkdir()
+    return directory
+
+
 def new_session(bundle, home, case):
     bundle, home = Path(bundle).resolve(), Path(home).resolve()
     inventory = verify(bundle)
@@ -315,8 +323,7 @@ def new_session(bundle, home, case):
         raise ValueError("Unregistered QA home")
     item = inventory["cases"][case]
     manifest = json.loads((bundle / item["manifest"]).read_text())
-    directory = bundle / "runs" / ("s-" + uuid.uuid4().hex[:10])
-    directory.mkdir()
+    directory = new_run(bundle, "s")
     data = {
         "kind": "pia-local-updater-fixture",
         "bundle": str(bundle),
@@ -434,8 +441,7 @@ def minimal_home(bundle, case):
         raise ValueError("Use Python 3.12 for this fixture runtime")
     bundle = Path(bundle).resolve()
     base = verify(bundle)["source_version"]
-    root = bundle / "runs" / (case[:1] + "-" + uuid.uuid4().hex[:10])
-    root.mkdir()
+    root = new_run(bundle, case[:1])
     home, seed = root / "h", root / "s"
     seed.mkdir()
     boot = load(bundle / "bootstrap-production.py", "qa_minimal_bootstrap")

@@ -40,7 +40,8 @@ python "C:\Users\diogo\OpenBot\Shared\clones\time1-devbackend\cache\qa8\qa_updat
 python "C:\Users\diogo\OpenBot\Shared\clones\time1-devbackend\cache\qa8\qa_updater.py" selfcheck --bundle "C:\Users\diogo\OpenBot\Shared\clones\time1-devbackend\cache\qa8"
 ```
 
-Cada execução cria novas pastas em runs, preservando as anteriores. A base e seu
+O harness cria runs automaticamente quando ausente, inclusive após extrair o
+ZIP portátil. Cada execução cria novas pastas em runs, preservando as anteriores. A base e seu
 estado de ativação são **fixtures sintéticas**. O ambiente contém um Python 3.12
 real criado com venv, sem pip nem dependências do projeto, marcado explicitamente
 como runtime mínimo de teste. Isso permite conferir reuso, integridade, extração,
