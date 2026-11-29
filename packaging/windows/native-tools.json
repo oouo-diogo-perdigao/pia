@@ -1,0 +1,35 @@
+{
+  "uv": {
+    "url": "https://releases.astral.sh/github/uv/releases/download/0.13.10/uv-x86_64-pc-windows-msvc.zip",
+    "sha256": "297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683",
+    "source": "https://github.com/astral-sh/uv/tree/0.13.10",
+    "directory": ".",
+    "required": ["uv.exe"],
+    "notices": [
+      {
+        "name": "uv-LICENSE-APACHE",
+        "url": "https://raw.githubusercontent.com/astral-sh/uv/0.13.10/LICENSE-APACHE",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      },
+      {
+        "name": "uv-LICENSE-MIT",
+        "url": "https://raw.githubusercontent.com/astral-sh/uv/0.13.10/LICENSE-MIT",
+        "sha256": "860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c"
+      }
+    ]
+  },
+  "ffmpeg": {
+    "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n8.1.3-27-g8dca1586f4-win64-lgpl-shared-8.1.zip",
+    "sha256": "5cef7bc48e513f3cee7c881e8b2999d835541edb1846c3e89443a67f8f8556ab",
+    "source": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59",
+    "directory": "ffmpeg-n8.1.3-27-g8dca1586f4-win64-lgpl-shared-8.1",
+    "required": ["bin/ffmpeg.exe", "bin/ffprobe.exe"]
+  },
+  "sox": {
+    "url": "https://downloads.sourceforge.net/project/sox/sox/14.4.2/sox-14.4.2-win32.zip",
+    "sha256": "8072cc147cf1a3b3713b8b97d6844bb9389e211ab9e1101e432193fad6ae6662",
+    "source": "https://sourceforge.net/projects/sox/files/sox/14.4.2/",
+    "directory": "sox-14.4.2",
+    "required": ["sox.exe"]
+  }
+}
