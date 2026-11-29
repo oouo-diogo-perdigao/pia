@@ -35,6 +35,7 @@ class PublicationFinalizationTests(unittest.TestCase):
     def test_success_including_unchanged_feed_finalizes_once(self):
         drive = Mock()
         storage = Mock()
+        storage.public_url.side_effect = lambda key: f"https://exemplo.test/{key}"
         updater = Mock()
         updater.updateRssTranscriptionFiles.return_value = {
             "success": True,
@@ -54,17 +55,29 @@ class PublicationFinalizationTests(unittest.TestCase):
             local_zip="source.zip",
             nome_sessao="Episode",
             campanha="Campaign",
+            season=1,
+            episode=2,
+            publication_destination="bucket/campaign",
+            publication_links={"MP3": "https://exemplo.test/campaign/episode.mp3"},
         )
         processed = []
         with (
             patch.object(main, "limpar_temporarios") as cleanup,
-            patch.object(main, "emit"),
+            patch.object(main, "emit") as emit,
             patch.object(main, "stage"),
             patch.object(main, "announce_publication"),
+            patch.object(main, "record_processed_session") as record,
         ):
             main.finalizar_publicacao(
                 item, drive, storage, updater, processed, {"id": 1}
             )
             cleanup.assert_called_once_with("extracted", "source.zip")
+            record.assert_called_once()
+            entry = record.call_args.args[0]
+            self.assertEqual(entry["title"], "Episode")
+            self.assertEqual(entry["destination"], "bucket/campaign")
+            self.assertEqual(entry["links"]["MP3"], item["publication_links"]["MP3"])
+            self.assertEqual(entry["links"]["RSS"], "https://exemplo.test/campaign/rss.xml")
+            emit.assert_any_call("session_processed", session=entry)
         drive.rename_processed.assert_called_once_with("id", "source.zip")
         self.assertEqual(processed, [{"id": 1}])

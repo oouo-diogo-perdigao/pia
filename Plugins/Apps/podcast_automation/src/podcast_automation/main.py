@@ -1,6 +1,7 @@
 from .settings import option
 from src.user_paths import user_path
 from .ui_events import emit, stage
+import hashlib
 import os
 import shutil
 import time
@@ -27,6 +28,7 @@ from .settings import (
     output_formats,
 )
 from .notification import announce_publication
+from .processed_history import record_processed_session
 
 
 def configure():
@@ -196,6 +198,10 @@ def publicar_sessao(
             item.setdefault("publication_links", {})["MP3"] = url
         elif caminho == item.get("roteiro_path"):
             item.setdefault("publication_links", {})["Transcrição TXT"] = url
+        elif caminho == item.get("resumo_json_path"):
+            item.setdefault("publication_links", {})["Resumo"] = url
+
+    item["publication_destination"] = f"{obj_storage.bucket}/{prefixo}"
 
 
 def finalizar_publicacao(
@@ -222,23 +228,35 @@ def finalizar_publicacao(
             + detail
             + " O ZIP e os arquivos locais foram preservados; a origem não foi marcada como processada."
         )
-    emit("artifact", name="RSS", url=obj_storage.public_url(item["rss_key"]))
-    emit(
-        "artifact",
-        name="Transcrições",
-        url=obj_storage.public_url(folder_rss + "/transcripts.html"),
-    )
+    links = {
+        **item.get("publication_links", {}),
+        "RSS": obj_storage.public_url(item["rss_key"]),
+        "Transcrições gerais": obj_storage.public_url(folder_rss + "/transcripts.html"),
+    }
+    emit("artifact", name="RSS", url=links["RSS"])
+    emit("artifact", name="Transcrições", url=links["Transcrições gerais"])
+    source_id = hashlib.sha256(str(item["id"]).encode("utf-8")).hexdigest()
+    entry = {
+        "id": item.get("recording_id") or f"craig-{source_id}",
+        "title": item["nome_sessao"],
+        "campaign": item["campanha"],
+        "season": item.get("season"),
+        "episode": item.get("episode"),
+        "source": "local",
+        "destination": item.get("publication_destination", ""),
+        "rssKey": item["rss_key"],
+        "links": {name: url for name, url in links.items() if isinstance(url, str)},
+        "publishedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    record_processed_session(entry)
+    emit("session_processed", session=entry)
+
     drive.rename_processed(item["id"], item["name"])
     stage(10)
     sessoes_processadas.append(assinatura)
     limpar_temporarios(item["pasta_extraida"], item["local_zip"])
     emit("complete")
     print("Sessão publicada com sucesso!")
-    links = {
-        **item.get("publication_links", {}),
-        "RSS": obj_storage.public_url(item["rss_key"]),
-        "Transcrições gerais": obj_storage.public_url(folder_rss + "/transcripts.html"),
-    }
     announce_publication(
         item["nome_sessao"],
         item["campanha"],
@@ -289,6 +307,8 @@ def processar_sessao(
     item["pasta_extraida"] = extrair_zip(local_zip, item["name"])
 
     metadata = metadados_da_sessao(item["pasta_extraida"], item["name"], drive)
+    if isinstance(metadata.get("id"), str):
+        item["recording_id"] = metadata["id"]
     from Plugins.Apps.podcast_automation.recording_queue import waiting_for_metadata
 
     if waiting_for_metadata(metadata.get("metadataEditableUntil")):

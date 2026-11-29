@@ -14,6 +14,10 @@ from src.user_paths import user_path
 from .pipeline import initial, apply
 from . import power
 from .recording_queue import pending_files
+from .src.podcast_automation.processed_history import (
+    load_local_history,
+    merge_processed_sessions,
+)
 
 ROOT = Path(__file__).resolve().parent
 SUPPORTED_LLM_PROVIDERS = {
@@ -498,6 +502,38 @@ def _validate_campaign_patch(payload: dict) -> dict:
 
 def handle(action, data, context):
     global _latest
+    if action == "processed-sessions":
+        from Plugins.Connectors.pia_server import remote
+
+        local_items, remote_items = [], []
+        local_error = server_error = ""
+        server_connected = False
+        try:
+            local_items = load_local_history()
+        except (OSError, ValueError):
+            local_error = "Não foi possível ler o histórico local."
+        if remote.device_paired():
+            try:
+                response = remote.device_call("GET", "podcast/sessions", timeout=5)
+                remote_items = response.get("sessions") if isinstance(response, dict) else None
+                if not isinstance(remote_items, list):
+                    remote_items = []
+                    raise ValueError("Resposta inválida do histórico.")
+                server_connected = True
+            except remote.DeviceApiError as exc:
+                server_error = (
+                    "O histórico da PIA Server ainda não está disponível."
+                    if exc.status == 404
+                    else "Não foi possível consultar o histórico da PIA Server."
+                )
+            except (OSError, ValueError):
+                server_error = "Não foi possível consultar o histórico da PIA Server."
+        return {
+            "sessions": merge_processed_sessions(local_items, remote_items),
+            "server_connected": server_connected,
+            "server_error": server_error,
+            **({"local_error": local_error} if local_error else {}),
+        }
     if action == "pending-preview":
         config = handle("config", {}, context)
         options = {
@@ -764,6 +800,9 @@ def handle(action, data, context):
                         if line.startswith("@@CRAIG "):
                             try:
                                 event = json.loads(line[len("@@CRAIG ") :])
+                                if event.get("kind") == "session_processed":
+                                    job.emit("processed-session", session=event.get("session"))
+                                    continue
                                 apply(record["pipeline"], event)
                                 job.emit(
                                     "pipeline",
