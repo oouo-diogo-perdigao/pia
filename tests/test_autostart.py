@@ -52,6 +52,75 @@ class AutostartTests(unittest.TestCase):
             self.assertNotIn("pia_launcher.py", command)
             self.assertNotIn("PIA Server Python.exe", command)
 
+    def test_windows_installed_login_targets_stable_exe_with_spaces(self):
+        with tempfile.TemporaryDirectory(prefix="PIA test ") as directory:
+            home = Path(directory) / "Programs for User" / "PIA"
+            slot = home / "releases" / "1.2.3"
+            slot.mkdir(parents=True)
+            (slot / "release.json").write_text('{"version":"1.2.3"}', encoding="utf-8")
+            launcher = home / "PIA.exe"
+            launcher.touch()
+            startup = Path(directory) / "Startup User"
+
+            with (
+                patch.object(autostart, "project_dir", return_value=slot),
+                patch.object(autostart, "windows_startup_dir", return_value=startup),
+                patch.object(autostart, "git_bash") as bash,
+                patch.object(autostart.subprocess, "run") as run,
+            ):
+                self.assertTrue(autostart._set_windows(True))
+                command = run.call_args.args[0][-1]
+                self.assertIn(f"$link.TargetPath = '{launcher}';", command)
+                self.assertIn("$link.Arguments = '';", command)
+                self.assertIn(f"$link.WorkingDirectory = '{home}';", command)
+                bash.assert_not_called()
+
+                shortcut = startup / "PIA.lnk"
+                shortcut.touch()
+                run.reset_mock()
+                self.assertTrue(autostart._set_windows(False))
+                self.assertFalse(shortcut.exists())
+                run.assert_not_called()
+
+    def test_linux_installed_login_targets_debian_launcher_and_can_be_disabled(self):
+        with tempfile.TemporaryDirectory(prefix="PIA test ") as directory:
+            root = Path(directory)
+            slot = root / "PIA data" / "releases" / "1.2.3"
+            slot.mkdir(parents=True)
+            (slot / "release.json").write_text('{"version":"1.2.3"}', encoding="utf-8")
+            desktop = root / "Configuracao local" / "autostart" / autostart.DESKTOP_NAME
+            launcher = root / "usr" / "bin" / "pia"
+            launcher.parent.mkdir(parents=True)
+            launcher.touch()
+
+            with (
+                patch.dict(
+                    autostart.os.environ,
+                    {"XDG_CONFIG_HOME": str(desktop.parent.parent)},
+                ),
+                patch.object(autostart, "project_dir", return_value=slot),
+                patch.object(autostart, "LINUX_LAUNCHER", launcher),
+                patch.object(autostart.sys, "platform", "linux"),
+            ):
+                self.assertTrue(autostart.set_enabled(True))
+                text = desktop.read_text(encoding="utf-8")
+                escaped = str(launcher).replace("\\", "\\\\\\\\")
+                self.assertIn(f'Exec="{escaped}"\n', text)
+                self.assertNotIn("start.sh", text)
+                self.assertNotIn(str(slot), text)
+                self.assertTrue(autostart.is_enabled())
+                self.assertTrue(autostart.set_enabled(False))
+                self.assertFalse(autostart.is_enabled())
+
+    def test_a_clone_named_releases_still_uses_start_sh(self):
+        with tempfile.TemporaryDirectory(prefix="Clone PIA ") as directory:
+            clone = Path(directory) / "releases" / "snap shot"
+            self.assertIsNone(autostart.installed_launcher(clone, windows=True))
+            text = autostart.desktop_contents(clone, enabled=True)
+            self.assertIn('Exec=bash "', text)
+            self.assertIn("snap shot", text)
+            self.assertIn('start.sh"', text)
+
     def test_server_only_launcher_is_gone(self):
         self.assertFalse((ROOT / "startup" / "piaSATServer.sh").exists())
 
