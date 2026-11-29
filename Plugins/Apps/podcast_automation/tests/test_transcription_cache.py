@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 import unittest
 from podcast_automation.transcritorWhisper import TranscritorWhisper
+from podcast_automation.ui_events import capture_events
 
 
 class CacheTests(unittest.TestCase):
@@ -31,9 +32,19 @@ class CacheTests(unittest.TestCase):
                 side_effect=RuntimeError("pending-retranscription")
             )
             if healthy:
-                transcriber.processar_participantes()
+                events = []
+                with capture_events(events.append):
+                    transcriber.processar_participantes()
                 transcriber.carregar_modelo.assert_not_called()
                 self.assertFalse(transcriber.cache_rebuilt)
+                self.assertEqual(len(events), 1)
+                event = events[0]
+                self.assertEqual(event["kind"], "progress")
+                self.assertEqual(event["state"], "completed")
+                self.assertEqual(event["percent"], 100)
+                self.assertEqual(event["completed"], event["total"])
+                self.assertEqual(event["participants_completed"], event["participants_total"])
+                self.assertEqual(event["participant"], "Kojiro")
             else:
                 with self.assertRaisesRegex(RuntimeError, "pending-retranscription"):
                     transcriber.processar_participantes()

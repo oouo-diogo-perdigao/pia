@@ -12,12 +12,15 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import sys
+import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any, Callable
 
 from . import (
@@ -31,6 +34,7 @@ from . import (
     rssTranscriptionUpdate as rss_mod,
     settings as settings_mod,
     transcritorWhisper as whisper_mod,
+    ui_events,
 )
 from .ui_events import STAGES
 
@@ -359,26 +363,39 @@ def _normalize_suggestions(
     initial_title: str = "",
     limit: int = 3,
     fallback_title: str = "",
+    campaign: str = "",
+    season: int | None = None,
+    episode: int | None = None,
 ) -> list[str]:
-    seen: set[str] = set()
-    if initial_title.strip():
-        seen.add(initial_title.strip().casefold())
+    def clean_title(value):
+        return " ".join(value.split())[:100].rstrip() if isinstance(value, str) else ""
+
+    limit = max(1, int(limit))
+    seen = {clean_title(initial_title).casefold()}
     suggestions: list[str] = []
-    for candidate in raw_candidates:
-        clean = re.sub(r"\s+", " ", str(candidate or "")).strip()[:100]
-        if not clean:
-            continue
-        key = clean.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        suggestions.append(clean)
-        if len(suggestions) >= max(1, int(limit)):
-            break
-    if not suggestions and fallback_title.strip():
-        clean = re.sub(r"\s+", " ", fallback_title).strip()[:100]
-        if clean.casefold() not in seen:
+    hint = (
+        f"S{int(season):02d}E{int(episode):02d}"
+        if season is not None and episode is not None
+        else ""
+    )
+    context = " · ".join(filter(None, (hint, campaign)))
+    fallbacks = (
+        f"{label} · {context}" if context else label
+        for label in ("Crônica da sessão", "Os eventos da sessão", "Memórias da mesa", "A jornada do grupo")
+    )
+    candidates = list(raw_candidates)
+    if limit == 3:
+        candidates.extend(fallbacks)
+    for candidate in candidates:
+        clean = clean_title(candidate)
+        if clean and clean.casefold() not in seen:
+            seen.add(clean.casefold())
             suggestions.append(clean)
+            if len(suggestions) == limit:
+                break
+    fallback = clean_title(fallback_title)
+    if not suggestions and fallback and fallback.casefold() not in seen:
+        suggestions.append(fallback)
     return suggestions
 
 
@@ -556,6 +573,71 @@ def _emit_stage(
     )
 
 
+def _prepare_progress(recording_id, emit):
+    stage_index = None
+    last_progress = None
+    last_at = 0.0
+    counters = ("completed", "participantsCompleted")
+    transitions = ("stageIndex", "label", "state", "participant", *counters)
+
+    def capture(event):
+        nonlocal stage_index, last_progress, last_at
+        kind = event.get("kind")
+        if kind == "stage":
+            stage_index = event["index"]
+            _emit_stage(emit, "prepare", recording_id, stage_index)
+            return
+        if kind != "progress" or stage_index is None:
+            return
+        if event.get("stage_index", stage_index) != stage_index:
+            return
+
+        stage = STAGES[stage_index]
+        percent = event.get("percent")
+        if isinstance(percent, (int, float)) and math.isfinite(percent):
+            percent = max(0, min(100, percent))
+        else:
+            percent = None
+        progress = {
+            "event": "progress",
+            "action": "prepare",
+            "recordingId": recording_id,
+            "stageIndex": stage_index,
+            "stage": stage,
+            "label": event.get("label") or stage,
+            "state": event.get("state"),
+            "percent": percent,
+            "completed": event.get("completed"),
+            "total": event.get("total"),
+            "participantsCompleted": event.get("participants_completed"),
+            "participantsTotal": event.get("participants_total"),
+            "participant": event.get("participant"),
+        }
+        if last_progress and last_progress["stageIndex"] == stage_index:
+            for key in counters:
+                previous, current = last_progress[key], progress[key]
+                if previous is not None and current is not None and current < previous:
+                    return
+        now = time.monotonic()
+        if last_progress and now - last_at < 1.5:
+            changed = any(progress[key] != last_progress[key] for key in transitions)
+            previous = last_progress["percent"]
+            advanced = (
+                percent is not None
+                and (
+                    previous is None
+                    or abs(percent - previous) >= 5
+                    or (percent == 100 and previous != 100)
+                )
+            )
+            if not changed and not advanced:
+                return
+        last_progress, last_at = progress, now
+        emit(progress)
+
+    return capture
+
+
 def prepare_session(
     payload: dict[str, Any],
     *,
@@ -588,6 +670,7 @@ def prepare_session(
     work_dir.mkdir(parents=True, exist_ok=True)
     state_path = work_dir / "state.json"
 
+    suggestion_count = max(1, int(payload.get("suggestionCount") or 3))
     existing = _read_json(state_path)
     if (
         isinstance(existing, dict)
@@ -597,6 +680,19 @@ def prepare_session(
     ):
         audio_artifact = existing.get("artifacts", {}).get("audio_path")
         if audio_artifact and Path(audio_artifact).is_file():
+            suggestions = existing.get("suggestions") or []
+            if suggestion_count == 3:
+                suggestions = _normalize_suggestions(
+                    suggestions,
+                    initial_title=existing.get("initialTitle") or "",
+                    fallback_title=f"Sessão {existing.get('season')} · Episódio {existing.get('episode')}",
+                    campaign=existing["campaign"],
+                    season=existing.get("season"),
+                    episode=existing.get("episode"),
+                )
+                if suggestions != existing.get("suggestions"):
+                    existing["suggestions"] = suggestions
+                    _atomic_write_json(state_path, existing)
             return {
                 "recordingId": recording_id,
                 "artifactId": existing["artifactId"],
@@ -609,7 +705,7 @@ def prepare_session(
                 "rssKey": existing["rssKey"],
                 "players": existing.get("players", []),
                 "initialTitle": existing.get("initialTitle", ""),
-                "suggestions": existing.get("suggestions", []),
+                "suggestions": suggestions,
                 "summary": existing.get("summary", {"quick": "", "full": ""}),
                 "checkpoints": existing.get("checkpoints", []),
             }
@@ -630,10 +726,12 @@ def prepare_session(
         brand=str(config["publication"].get("brand") or "PIA"),
     )
     recording_metadata = dict(payload.get("recordingMetadata") or {})
-    suggestion_count = max(1, int(payload.get("suggestionCount") or 3))
 
-    with scoped_podcast_config(config, work_dir):
-        _emit_stage(emit, "prepare", recording_id, 1)
+    with (
+        scoped_podcast_config(config, work_dir),
+        ui_events.capture_events(_prepare_progress(recording_id, emit)),
+    ):
+        ui_events.stage(1)
         extracted_dir = _safe_extract_zip(archive, work_dir / "extracted")
         state["extractedDir"] = str(extracted_dir)
         _add_checkpoint(state, state_path, "extracted", emit, "prepare")
@@ -681,9 +779,9 @@ def prepare_session(
                 "checkpoints": state["checkpoints"],
             }
 
-        _emit_stage(emit, "prepare", recording_id, 2)
+        ui_events.stage(2)
         mix_path = audio.mix()
-        _emit_stage(emit, "prepare", recording_id, 3)
+        ui_events.stage(3)
         audio_path = audio.build()
 
         item: dict[str, Any] = {
@@ -724,10 +822,10 @@ def prepare_session(
             build_whisper = whisper_factory or whisper_mod.TranscritorWhisper
             whisper = build_whisper(config["nomes_reais"], config["campaign_details"])
             try:
-                _emit_stage(emit, "prepare", recording_id, 4)
+                ui_events.stage(4)
                 whisper.carregar_pasta(item)
                 whisper.build()
-                _emit_stage(emit, "prepare", recording_id, 5)
+                ui_events.stage(5)
                 if formats.get("srt"):
                     item["srt_path"] = str(whisper.gravar_srt())
                     state["artifacts"]["srt_path"] = item["srt_path"]
@@ -749,7 +847,8 @@ def prepare_session(
         full_summary = ""
 
         if formats.get("resumo.json") and item.get("roteiro_path"):
-            _emit_stage(emit, "prepare", recording_id, 6)
+            ui_events.stage(6)
+            ui_events.emit("progress", state="processing")
             build_summary = summary_factory or summary_mod.GeradorResumoSessao
             gerador = build_summary(
                 campanha=item["campanha"],
@@ -772,7 +871,7 @@ def prepare_session(
 
             extra_suggestions = getattr(gerador, "sugestoes_titulo", None)
             if isinstance(extra_suggestions, list):
-                raw_suggestions.extend(str(s) for s in extra_suggestions)
+                raw_suggestions.extend(extra_suggestions)
             if generated_title:
                 raw_suggestions.insert(0, str(generated_title))
             _add_checkpoint(state, state_path, "summarized", emit, "prepare")
@@ -782,6 +881,9 @@ def prepare_session(
             initial_title=initial_title,
             limit=suggestion_count,
             fallback_title=fallback_title,
+            campaign=item["campanha"],
+            season=item["season"],
+            episode=item["episode"],
         )
 
         digest = hashlib.sha256(
@@ -856,6 +958,13 @@ def publish_session(
             "artifactId não corresponde ao estado preparado.",
         )
 
+    rss_key = str(state["rssKey"])
+    folder_rss = rss_key.rsplit("/", 1)[0]
+    prefix = folder_rss if publish_direct else (
+        f"{config['publication']['unpublished_prefix']}/"
+        f"{audio_manager_mod.AudioManager.nome_seguro(state['campaign'])}"
+    )
+
     if state.get("published") is True and state.get("winnerTitle") == winner_title:
         return {
             "recordingId": recording_id,
@@ -864,6 +973,9 @@ def publish_session(
             "status": "published",
             "published": True,
             "alreadyPublished": True,
+            "rssKey": rss_key,
+            "destination": state.get("destination") or f"{storage_cfg['bucket']}/{prefix}",
+            "publishedAt": state.get("publishedAt") or state.get("updatedAt"),
             "winnerTitle": winner_title,
             "campaign": state["campaign"],
             "season": state.get("season"),
@@ -888,16 +1000,6 @@ def publish_session(
             _rename_artifacts_for_winner(state, winner_title, update_audio_tag=update_audio_tag)
             state["renamedForTitle"] = winner_title
             _add_checkpoint(state, state_path, "renamed", emit, "publish")
-
-        rss_key = str(state["rssKey"])
-        folder_rss = rss_key.rsplit("/", 1)[0]
-        if publish_direct:
-            prefix = folder_rss
-        else:
-            prefix = (
-                f"{config['publication']['unpublished_prefix']}/"
-                f"{audio_manager_mod.AudioManager.nome_seguro(state['campaign'])}"
-            )
 
         _emit_stage(emit, "publish", recording_id, 8)
         formats = settings_mod.output_formats()
@@ -932,6 +1034,8 @@ def publish_session(
                 publication_links["MP3"] = url
             elif key == "roteiro_path":
                 publication_links["Transcrição TXT"] = url
+            elif key == "resumo_json_path":
+                publication_links["Resumo"] = url
 
         state["publicationLinks"] = publication_links
         _add_checkpoint(state, state_path, "uploaded", emit, "publish")
@@ -979,6 +1083,7 @@ def publish_session(
         )
 
         state["links"] = links
+        state["destination"] = f"{getattr(storage, 'bucket', None) or storage_cfg['bucket']}/{prefix}"
         state["announcement"] = announcement
         state["published"] = True
         state["status"] = "published"
@@ -992,6 +1097,9 @@ def publish_session(
             "status": "published",
             "published": True,
             "alreadyPublished": False,
+            "rssKey": rss_key,
+            "destination": state["destination"],
+            "publishedAt": state["publishedAt"],
             "winnerTitle": winner_title,
             "campaign": state["campaign"],
             "season": state.get("season"),
@@ -1009,10 +1117,13 @@ def run_cli(stdin=None, stdout=None, stderr=None) -> int:
     secrets: tuple[str, ...] = ()
     action = ""
     recording_id = ""
+    output_lock = Lock()
 
     def emit(event: dict[str, Any]) -> None:
-        out_stream.write(json.dumps(event, ensure_ascii=False) + "\n")
-        out_stream.flush()
+        line = json.dumps(event, ensure_ascii=False) + "\n"
+        with output_lock:
+            out_stream.write(line)
+            out_stream.flush()
 
     try:
         raw = in_stream.read()

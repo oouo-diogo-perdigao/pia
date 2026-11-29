@@ -8,10 +8,12 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
 
 import pytest
 
-from podcast_automation import notification, server_worker
+from podcast_automation import notification, server_worker, ui_events
 
 
 def _sample_account(*, bucket="bucket-teste", with_campaign=True):
@@ -283,7 +285,10 @@ def test_prepare_retains_without_publishing_persists_no_secrets_and_is_idempoten
     assert calls == calls_before
 
 
-def test_publish_applies_winner_title_rebuilds_feed_matches_notification_text_and_is_idempotent(tmp_path):
+@pytest.mark.parametrize("export_summary", [True, False])
+def test_publish_applies_winner_title_rebuilds_feed_matches_notification_text_and_is_idempotent(
+    tmp_path, export_summary
+):
     archive = _create_recording_zip(tmp_path)
     work_dir = tmp_path / "work" / "acc-42" / "rec-002"
     storage = FakeStorage()
@@ -320,6 +325,8 @@ def test_publish_applies_winner_title_rebuilds_feed_matches_notification_text_an
             }
 
     winner = "Vitória na Ponte de Ferro"
+    account = _sample_account()
+    account["config"]["outputs"]["resumo.json"] = export_summary
     pub = server_worker.publish_session(
         {
             "action": "publish",
@@ -327,7 +334,7 @@ def test_publish_applies_winner_title_rebuilds_feed_matches_notification_text_an
             "statePath": prep["statePath"],
             "artifactId": prep["artifactId"],
             "winnerTitle": winner,
-            "account": _sample_account(),
+            "account": account,
             "publishDirect": True,
         },
         storage_adapter=storage,
@@ -337,6 +344,13 @@ def test_publish_applies_winner_title_rebuilds_feed_matches_notification_text_an
 
     assert pub["published"] is True
     assert pub["alreadyPublished"] is False
+    assert pub["destination"] == "bucket-teste/eldoria"
+    assert pub["rssKey"] == "eldoria/rss.xml"
+    assert pub["publishedAt"]
+    if export_summary:
+        assert pub["links"]["Resumo"].endswith(".resumo.json")
+    else:
+        assert "Resumo" not in pub["links"]
     assert pub["winnerTitle"] == winner
     assert updated_folders == ["eldoria"]
     assert tagged == [(f"Crônicas de Eldoria - S02E07 - {winner}.mp3", winner)]
@@ -344,10 +358,13 @@ def test_publish_applies_winner_title_rebuilds_feed_matches_notification_text_an
     uploaded_keys = [key for _, key, _ in storage.uploads]
     assert f"eldoria/Crônicas de Eldoria - S02E07 - {winner}.mp3" in uploaded_keys
     assert f"eldoria/Crônicas de Eldoria - S02E07 - {winner}.txt" in uploaded_keys
-    assert f"eldoria/Crônicas de Eldoria - S02E07 - {winner}.resumo.json" in uploaded_keys
+    summary_key = f"eldoria/Crônicas de Eldoria - S02E07 - {winner}.resumo.json"
+    assert (summary_key in uploaded_keys) == export_summary
 
     # Verifica que resumo.json e roteiro.txt receberam o titulo vencedor.
     state = json.loads(Path(prep["statePath"]).read_text(encoding="utf-8"))
+    assert state["destination"] == pub["destination"]
+    assert state["publishedAt"] == pub["publishedAt"]
     resumo_data = json.loads(Path(state["artifacts"]["resumo_json_path"]).read_text(encoding="utf-8"))
     assert resumo_data["nome_sessao"] == winner
     roteiro_text = Path(state["artifacts"]["roteiro_path"]).read_text(encoding="utf-8")
@@ -374,12 +391,14 @@ def test_publish_applies_winner_title_rebuilds_feed_matches_notification_text_an
             "statePath": prep["statePath"],
             "artifactId": prep["artifactId"],
             "winnerTitle": winner,
-            "account": _sample_account(),
+            "account": account,
         },
         storage_adapter=storage,
         rss_updater_factory=FakeRssUpdater,
     )
     assert pub_again["alreadyPublished"] is True
+    for field in ("destination", "rssKey", "publishedAt", "links"):
+        assert pub_again[field] == pub[field]
     assert len(storage.uploads) == uploads_before
     assert len(updated_folders) == 1
 
@@ -430,6 +449,93 @@ def test_publish_preserves_winner_on_rss_failure_and_allows_retry(tmp_path):
     state = json.loads(Path(prep["statePath"]).read_text(encoding="utf-8"))
     assert state["published"] is False
     assert state["winnerTitle"] == "Título Preservado"
+
+
+def test_prepare_emits_threaded_progress_with_stage_and_completion_counts(tmp_path, monkeypatch):
+    calls = []
+    events = []
+    ticker = SimpleNamespace(value=0)
+    monkeypatch.setattr(server_worker, "time", SimpleNamespace(monotonic=lambda: ticker.value))
+    base_audio = _make_fake_audio_factory(calls)
+    base_whisper = _make_fake_whisper_factory(calls)
+
+    def mix_progress():
+        for percent, now in ((0, 0), (2, 0.1), (5, 0.2), (6, 1.8)):
+            ticker.value = now
+            ui_events.emit("progress", label="Mixando", state="processing", percent=percent)
+
+    class Audio(base_audio):
+        def mix(self):
+            thread = Thread(target=mix_progress)
+            thread.start()
+            thread.join()
+            return super().mix()
+
+    class Whisper(base_whisper):
+        def build(self):
+            counts = {"label": "Transcrever", "total": 2, "participants_total": 1, "participant": "Alice"}
+            for done, people in ((0, 0), (1, 0), (2, 0), (2, 1)):
+                ui_events.emit(
+                    "progress",
+                    **counts,
+                    state="processing",
+                    percent=50,
+                    completed=done,
+                    participants_completed=people,
+                )
+
+    result = server_worker.prepare_session(
+        {
+            "recordingId": "rec-progress",
+            "archive": str(_create_recording_zip(tmp_path)),
+            "workDir": str(tmp_path / "work"),
+            "account": _sample_account(),
+        },
+        emit=events.append,
+        storage_adapter=FakeStorage(),
+        audio_factory=Audio,
+        whisper_factory=Whisper,
+        summary_factory=_make_fake_summary_factory(calls),
+        duration_fn=lambda _: 3600,
+    )
+    progress = [event for event in events if event["event"] == "progress"]
+    assert result["status"] == "prepared"
+    assert [event["index"] for event in events if event["event"] == "stage"] == [1, 2, 3, 4, 5, 6]
+    assert [event["percent"] for event in progress if event["stageIndex"] == 2] == [0, 5, 6]
+    transcription = [event for event in progress if event["stageIndex"] == 4]
+    assert len(transcription) == 4
+    assert transcription[-1] == {
+        "event": "progress",
+        "action": "prepare",
+        "recordingId": "rec-progress",
+        "stageIndex": 4,
+        "stage": "Transcrever",
+        "label": "Transcrever",
+        "state": "processing",
+        "percent": 50,
+        "completed": 2,
+        "total": 2,
+        "participantsCompleted": 1,
+        "participantsTotal": 1,
+        "participant": "Alice",
+    }
+    assert progress[-1]["label"] == "Gerar resumo"
+    assert progress[-1]["percent"] is None
+    previous_count = len(events)
+    ui_events.emit("progress", percent=100)
+    assert len(events) == previous_count
+
+
+def test_suggestions_fill_three_distinct_titles_with_deterministic_episode_context():
+    campaign = "Uma campanha com um título muito longo " * 5
+    kwargs = {"initial_title": "Um título", "campaign": campaign, "season": 2, "episode": 7}
+    candidates = [" um  título ", "Uma ideia", "UMA IDEIA", None]
+    suggestions = server_worker._normalize_suggestions(candidates, **kwargs)
+    assert suggestions == server_worker._normalize_suggestions(candidates, **kwargs)
+    assert suggestions[0] == "Uma ideia"
+    assert len({title.casefold() for title in suggestions}) == 3
+    assert all(len(title) <= 100 for title in suggestions)
+    assert all("S02E07" in title for title in suggestions[1:])
 
 
 def test_validation_missing_config_short_session_and_zip_slip(tmp_path):
