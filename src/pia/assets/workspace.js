@@ -53065,7 +53065,7 @@ function xz({ sub: e = "principal" }) {
               {
                 className: "grow",
                 label: "Servidores / canais do Discord",
-                description: "Selecione os canais vinculados por /link. Vazio usa o canal padrão.",
+                description: "Selecione os canais dos servidores vinculados por /bless. Vazio usa o canal padrão.",
                 data: Te.map((Q) => ({
                   value: Q.channel,
                   label: (Q.guild_name || Q.guild) + " / #" + (Q.name || Q.channel)

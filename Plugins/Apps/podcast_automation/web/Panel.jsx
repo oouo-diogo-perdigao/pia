@@ -2562,7 +2562,7 @@ export default function Podcast({ sub = "principal" }) {
                 <MultiSelect
                   className="grow"
                   label="Servidores / canais do Discord"
-                  description="Selecione os canais vinculados por /link. Vazio usa o canal padrão."
+                  description="Selecione os canais dos servidores vinculados por /bless. Vazio usa o canal padrão."
                   data={channels.map((c) => ({
                     value: c.channel,
                     label:
