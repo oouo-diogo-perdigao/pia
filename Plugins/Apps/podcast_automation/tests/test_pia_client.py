@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -97,6 +98,33 @@ class PiaClientTests(unittest.TestCase):
             )
         post.assert_called_once()
         self.assertEqual(result, data)
+
+    def test_suggestions_are_optional_and_survive_summary_cache(self):
+        summary = object.__new__(GeradorResumoSessao)
+        data = {
+            "nome_sessao": "A Chama",
+            "resumo_rapido": "Uma frase.",
+            "resumo_completo": "Um parágrafo.",
+            "sugestoes_titulo": ["  A  Chama  ", "A Ponte", "a ponte", "O Vale", "A Neve"],
+        }
+        summary.metadados_sessao = lambda: {}
+        summary.carregar_roteiro = lambda: "Roteiro"
+        summary.montar_prompt = lambda roteiro: roteiro
+        summary.consultar_llm = Mock(side_effect=lambda _: summary.validar_dados(data))
+        with TemporaryDirectory() as folder:
+            summary.resumo_json_path = str(Path(folder) / "episodio.resumo.json")
+            self.assertEqual(summary.gerar_resumo(), ("A Chama", "Uma frase.", "Um parágrafo."))
+            self.assertEqual(summary.sugestoes_titulo, ["A Ponte", "O Vale", "A Neve"])
+            summary.sugestoes_titulo = []
+            summary.gerar_resumo()
+            self.assertEqual(summary.sugestoes_titulo, ["A Ponte", "O Vale", "A Neve"])
+            summary.consultar_llm.assert_called_once()
+
+            legacy = {key: data[key] for key in summary.CAMPOS_OBRIGATORIOS}
+            Path(summary.resumo_json_path).write_text(json.dumps(legacy), encoding="utf-8")
+            summary.gerar_resumo()
+            self.assertEqual(summary.sugestoes_titulo, [])
+            summary.consultar_llm.assert_called_once()
 
     def test_unauthorized_is_not_retried(self):
         with patch.object(
