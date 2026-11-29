@@ -1,5 +1,10 @@
 # PIA Changelog
 
+## [0006 - Conectores Discord]
+
+### Changed
+- O seletor de servidores e canais do Discord no Podcast Automation orienta a vinculação pelo comando `/bless`.
+
 ## [0003 - Worker Python de Podcast em Duas Fases (Plano Pro / Enquete)] - 2026-11-19
 
 ### Added
