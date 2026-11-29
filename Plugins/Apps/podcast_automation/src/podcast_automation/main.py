@@ -248,7 +248,10 @@ def finalizar_publicacao(
         "links": {name: url for name, url in links.items() if isinstance(url, str)},
         "publishedAt": datetime.now(timezone.utc).isoformat(),
     }
-    record_processed_session(entry)
+    try:
+        record_processed_session(entry)
+    except (OSError, ValueError):
+        print("Sessão publicada. Não foi possível gravar o histórico local.", flush=True)
     emit("session_processed", session=entry)
 
     drive.rename_processed(item["id"], item["name"])

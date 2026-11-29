@@ -108,59 +108,138 @@ test("mescla eventos locais e histórico por ID, MP3 ou dados do episódio", () 
   ]);
 });
 
-test("distingue vazio, falha inicial, atualização com dados anteriores e falha parcial", () => {
-  const local = {
-    id: "local",
-    title: "Processada pelo Craig",
-    source: "local",
-  };
-  const server = {
-    id: "server",
-    title: "Processada no servidor",
-    source: "server",
-  };
-  assert.deepEqual(processedHistoryResult([], { sessions: [] }), {
-    sessions: [],
+const emptyHistory = { localSessions: [], serverSessions: [], serverScope: "" };
+const craigSession = {
+  id: "local",
+  title: "Processada pelo Craig",
+  source: "local",
+};
+const serverSession = {
+  id: "server",
+  title: "Dados da conta A",
+  source: "server",
+};
+
+function historyResponse(overrides = {}) {
+  return { local_sessions: [], server_sessions: [], ...overrides };
+}
+
+test("distingue vazio, falha inicial, erro da API local e falha parcial", () => {
+  assert.deepEqual(processedHistoryResult(emptyHistory, historyResponse()), {
+    ...emptyHistory,
     error: "",
   });
-  assert.equal(processedHistoryResult([], undefined).error, "initial");
   assert.equal(
-    processedHistoryResult([], { sessions: [], server_error: "offline" }).error,
+    processedHistoryResult(emptyHistory, undefined).error,
     "initial",
   );
-  assert.deepEqual(processedHistoryResult([local], undefined), {
-    sessions: [local],
+  assert.equal(
+    processedHistoryResult(
+      emptyHistory,
+      historyResponse({ server_error: "offline" }),
+    ).error,
+    "initial",
+  );
+  const previous = {
+    localSessions: [craigSession],
+    serverSessions: [serverSession],
+    serverScope: "a",
+  };
+  assert.deepEqual(processedHistoryResult(previous, undefined), {
+    ...emptyHistory,
+    localSessions: [craigSession],
     error: "refresh",
   });
-
-  const offline = processedHistoryResult([server, local], {
-    sessions: [local],
-    server_error: "offline",
-  });
-  assert.equal(offline.error, "partial");
-  assert.deepEqual(
-    offline.sessions.map(({ id }) => id),
-    ["local"],
+  const localFailure = processedHistoryResult(
+    previous,
+    historyResponse({
+      server_sessions: [serverSession],
+      server_connected: true,
+      server_scope: "a",
+      local_error: "indisponível",
+    }),
   );
+  assert.deepEqual(localFailure, { ...previous, error: "partial" });
+});
 
-  const recovered = processedHistoryResult(offline.sessions, {
-    sessions: [local, server],
-  });
+test("retém e identifica dados da mesma conta em falha temporária mesmo sem sessões Craig", () => {
+  const loaded = processedHistoryResult(
+    emptyHistory,
+    historyResponse({
+      server_sessions: [serverSession],
+      server_connected: true,
+      server_scope: "a",
+    }),
+  );
+  const offline = processedHistoryResult(
+    loaded,
+    historyResponse({
+      server_scope: "a",
+      server_retryable: true,
+      server_error: "offline",
+    }),
+  );
+  assert.equal(offline.error, "refresh");
+  assert.deepEqual(offline.serverSessions, [serverSession]);
+
+  const newest = { ...serverSession, id: "novo" };
+  const recovered = processedHistoryResult(
+    offline,
+    historyResponse({
+      server_sessions: [newest],
+      server_connected: true,
+      server_scope: "a",
+    }),
+  );
   assert.equal(recovered.error, "");
-  assert.deepEqual(
-    recovered.sessions.map(({ id }) => id),
-    ["local", "server"],
-  );
+  assert.deepEqual(recovered.serverSessions, [newest]);
+});
 
-  const localFailure = processedHistoryResult(recovered.sessions, {
-    sessions: [server],
-    local_error: "indisponível",
-  });
-  assert.equal(localFailure.error, "partial");
-  assert.deepEqual(
-    localFailure.sessions.map(({ id }) => id),
-    ["server", "local"],
+test("descarta dados da conta anterior em troca, desconexão e recusa de pareamento", () => {
+  const previous = {
+    localSessions: [craigSession],
+    serverSessions: [serverSession],
+    serverScope: "a",
+  };
+  // A resposta mesclada pode conter links da conta mesmo em um item de origem local.
+  const localWithRemoteLink = {
+    ...craigSession,
+    links: { RSS: "https://example.test/privado" },
+  };
+  for (const snapshot of [
+    { server_scope: "b", server_retryable: true, server_error: "offline" },
+    { server_scope: "", server_error: "pareamento recusado" },
+    { server_scope: "" },
+    {
+      server_scope: "a",
+      server_retryable: false,
+      server_error: "indisponível",
+    },
+  ]) {
+    const result = processedHistoryResult(
+      previous,
+      historyResponse({
+        ...snapshot,
+        sessions: [localWithRemoteLink],
+        local_error: "indisponível",
+      }),
+    );
+    assert.deepEqual(result.localSessions, [craigSession]);
+    assert.deepEqual(result.serverSessions, []);
+    assert.equal(result.error, "partial");
+  }
+
+  const newAccount = { ...serverSession, id: "b", title: "Dados da conta B" };
+  const switched = processedHistoryResult(
+    previous,
+    historyResponse({
+      server_sessions: [newAccount],
+      server_scope: "b",
+      server_connected: true,
+    }),
   );
+  assert.deepEqual(switched.serverSessions, [newAccount]);
+  assert.equal(switched.error, "");
 });
 
 test("normalizeDecimalInput accepts comma or dot without rounding", () => {

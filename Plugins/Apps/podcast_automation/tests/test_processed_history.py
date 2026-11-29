@@ -12,6 +12,19 @@ from Plugins.Connectors.pia_server import remote
 from podcast_automation import processed_history as history
 
 
+@pytest.fixture
+def pairing(monkeypatch):
+    current = ["https://pia.example.test", "dispositivo-a"]
+
+    def device_base():
+        if not current:
+            raise remote.DeviceApiError("pia_server_unpaired", "Sem pareamento")
+        return tuple(current)
+
+    monkeypatch.setattr(remote, "device_base", device_base)
+    return current
+
+
 def session(session_id, *, day=1, title=None, **metadata):
     return {
         "id": session_id,
@@ -75,10 +88,9 @@ def test_merges_publications_by_id_mp3_and_episode_with_complementary_links():
     assert merged[0]["season"] == 1 and merged[0]["episode"] == 2
 
 
-@pytest.mark.parametrize("status", [None, 404, 500])
-def test_api_keeps_local_history_if_paired_server_fails(monkeypatch, status):
+@pytest.mark.parametrize("status", [None, 404, 500, 401, 403])
+def test_api_keeps_local_history_if_paired_server_fails(monkeypatch, pairing, status):
     monkeypatch.setattr(web_api, "load_local_history", lambda: [session("local")])
-    monkeypatch.setattr(remote, "device_paired", lambda: True)
 
     def fail(method, path, **options):
         assert (method, path) == ("GET", "podcast/sessions")
@@ -89,9 +101,12 @@ def test_api_keeps_local_history_if_paired_server_fails(monkeypatch, status):
     assert not result["server_connected"]
     assert "PIA Server" in result["server_error"]
     assert [item["id"] for item in result["sessions"]] == ["local"]
+    assert result["server_retryable"] == (status in (None, 500))
+    assert bool(result["server_scope"]) == (status not in (401, 403))
+    assert not result["server_sessions"]
 
 
-def test_api_skips_server_if_unpaired_and_merges_after_reconnect(monkeypatch):
+def test_api_skips_server_if_unpaired_and_merges_after_reconnect(monkeypatch, pairing):
     monkeypatch.setattr(web_api, "load_local_history", lambda: [session("same")])
     calls = []
 
@@ -100,13 +115,15 @@ def test_api_skips_server_if_unpaired_and_merges_after_reconnect(monkeypatch):
         return {"sessions": [session("same", day=2, destination="bucket/mesa")]}
 
     monkeypatch.setattr(remote, "device_call", fetch)
-    monkeypatch.setattr(remote, "device_paired", lambda: False)
+    connection = pairing.copy()
+    pairing.clear()
     unpaired = web_api.handle("processed-sessions", {}, None)
     assert unpaired["sessions"][0]["source"] == "local"
     assert not unpaired["server_connected"] and not unpaired["server_error"]
     assert not calls
+    assert not unpaired["server_scope"]
 
-    monkeypatch.setattr(remote, "device_paired", lambda: True)
+    pairing[:] = connection
     paired = web_api.handle("processed-sessions", {}, None)
     assert calls == [("GET", "podcast/sessions")]
     assert paired["server_connected"] and not paired["server_error"]
@@ -114,12 +131,51 @@ def test_api_skips_server_if_unpaired_and_merges_after_reconnect(monkeypatch):
     assert paired["sessions"][0]["destination"] == "bucket/mesa"
 
 
-def test_api_keeps_remote_history_if_local_history_cannot_be_read(monkeypatch):
+def test_api_scope_changes_after_repairing_or_changing_server(monkeypatch, pairing):
+    monkeypatch.setattr(web_api, "load_local_history", lambda: [])
+
+    def fetch(*args, **options):
+        if pairing[1] == "dispositivo-a":
+            return {"sessions": [session("private-a")]}
+        raise remote.DeviceApiError("pia_server_unreachable", "indisponível")
+
+    monkeypatch.setattr(remote, "device_call", fetch)
+    first = web_api.handle("processed-sessions", {}, None)
+    assert first["server_scope"]
+    assert [item["id"] for item in first["server_sessions"]] == ["private-a"]
+    assert all(value not in json.dumps(first) for value in pairing)
+
+    offline_scope = first["server_scope"]
+    pairing[1] = "dispositivo-b"
+    second = web_api.handle("processed-sessions", {}, None)
+    assert second["server_scope"] != offline_scope
+    assert not second["server_sessions"] and second["server_retryable"]
+
+    pairing[0] = "https://outra-pia.example.test"
+    third = web_api.handle("processed-sessions", {}, None)
+    assert third["server_scope"] != second["server_scope"]
+
+
+def test_api_discards_response_started_before_pairing_changed(monkeypatch, pairing):
+    monkeypatch.setattr(web_api, "load_local_history", lambda: [session("local")])
+
+    def fetch(*args, **options):
+        pairing[1] = "dispositivo-b"
+        return {"sessions": [session("private-a")]}
+
+    monkeypatch.setattr(remote, "device_call", fetch)
+    response = web_api.handle("processed-sessions", {}, None)
+    assert not response["server_scope"] and not response["server_connected"]
+    assert not response["server_retryable"] and not response["server_sessions"]
+    assert "pareamento" in response["server_error"]
+    assert [item["id"] for item in response["sessions"]] == ["local"]
+
+
+def test_api_keeps_remote_history_if_local_history_cannot_be_read(monkeypatch, pairing):
     def fail():
         raise PermissionError("indisponível")
 
     monkeypatch.setattr(web_api, "load_local_history", fail)
-    monkeypatch.setattr(remote, "device_paired", lambda: True)
     monkeypatch.setattr(remote, "device_call", lambda *a, **kw: {"sessions": [session("srv")]})
     result = web_api.handle("processed-sessions", {}, None)
     assert result["server_connected"] and result["local_error"]
@@ -127,7 +183,7 @@ def test_api_keeps_remote_history_if_local_history_cannot_be_read(monkeypatch):
 
 
 
-def test_craig_job_still_starts_offline_and_reports_a_publication(monkeypatch):
+def test_craig_job_still_starts_offline_and_reports_a_publication(monkeypatch, pairing):
     entry = session("local", source="local")
     message = json.dumps({"kind": "session_processed", "session": entry})
     process = SimpleNamespace(stdout=io.StringIO(f"@@CRAIG {message}\n"), wait=lambda: 0)
@@ -139,7 +195,6 @@ def test_craig_job_still_starts_offline_and_reports_a_publication(monkeypatch):
     monkeypatch.setattr(web_api, "_tasks", {})
     monkeypatch.setattr(web_api, "_latest", None)
     monkeypatch.setattr(web_api, "load_local_history", lambda: [])
-    monkeypatch.setattr(remote, "device_paired", lambda: True)
 
     def offline(*args, **options):
         raise OSError("servidor offline")

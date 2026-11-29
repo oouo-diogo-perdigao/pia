@@ -1,6 +1,9 @@
 """A failed feed is not a completed publication and must remain retryable."""
 
+import io
+import json
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 from podcast_automation import main
 
@@ -81,3 +84,52 @@ class PublicationFinalizationTests(unittest.TestCase):
             emit.assert_any_call("session_processed", session=entry)
         drive.rename_processed.assert_called_once_with("id", "source.zip")
         self.assertEqual(processed, [{"id": 1}])
+
+    def test_history_write_failure_still_finishes_published_session(self):
+        errors = [
+            json.JSONDecodeError("prefixo privado", "dados privados", 0),
+            PermissionError("prefixo privado"),
+        ]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                drive = Mock()
+                storage = Mock(public_url=lambda key: f"https://exemplo.test/{key}")
+                updater = Mock()
+                updater.updateRssTranscriptionFiles.return_value = {
+                    "success": True,
+                    "folders": [{"folder": "campaign"}],
+                }
+                item = dict(
+                    rss_key="campaign/rss.xml",
+                    id="id",
+                    name="source.zip",
+                    pasta_extraida="extracted",
+                    local_zip="source.zip",
+                    nome_sessao="Episode",
+                    campanha="Campaign",
+                )
+                output = io.StringIO()
+                processed = []
+                signature = {"id": "id"}
+                with (
+                    patch.object(main, "limpar_temporarios") as cleanup,
+                    patch.object(main, "emit") as emit,
+                    patch.object(main, "stage"),
+                    patch.object(main, "announce_publication") as announce,
+                    patch.object(main, "record_processed_session", side_effect=error),
+                    redirect_stdout(output),
+                ):
+                    main.finalizar_publicacao(item, drive, storage, updater, processed, signature)
+                drive.rename_processed.assert_called_once_with("id", "source.zip")
+                cleanup.assert_called_once_with("extracted", "source.zip")
+                announce.assert_called_once()
+                emit.assert_any_call("complete")
+                published = [
+                    call.kwargs["session"]
+                    for call in emit.call_args_list
+                    if call.args == ("session_processed",)
+                ]
+                self.assertEqual([entry["title"] for entry in published], ["Episode"])
+                self.assertEqual(processed, [signature])
+                self.assertIn("Sessão publicada. Não foi possível gravar o histórico local.", output.getvalue())
+                self.assertNotIn("prefixo privado", output.getvalue())

@@ -308,7 +308,9 @@ export default function Podcast({ sub = "principal" }) {
     [editor, setEditor] = useState(""),
     [logs, setLogs] = useState(""),
     [history, setHistory] = useState({
-      sessions: [],
+      localSessions: [],
+      serverSessions: [],
+      serverScope: "",
       loading: true,
       error: "",
     }),
@@ -368,11 +370,11 @@ export default function Podcast({ sub = "principal" }) {
     try {
       response = await call("processed-sessions");
     } catch {
-      // Uma falha no pedido inteiro mantém as sessões já exibidas.
+      // O histórico local continua disponível se a API do app falhar.
     }
     if (request !== historyRequest.current) return;
     setHistory((old) => ({
-      ...processedHistoryResult(old.sessions, response),
+      ...processedHistoryResult(old, response),
       loading: false,
     }));
   }, []);
@@ -803,7 +805,8 @@ export default function Podcast({ sub = "principal" }) {
     </Group>
   );
   const historyItems = mergeProcessedSessions(
-    history.sessions,
+    history.serverSessions,
+    history.localSessions,
     recentLocalSessions,
   );
   const historyCard = sub === "principal" && (

@@ -166,21 +166,43 @@ export function mergeProcessedSessions(...lists) {
 }
 
 export function processedHistoryResult(previous, response) {
-  if (!response || !Array.isArray(response.sessions)) {
+  if (
+    !Array.isArray(response?.local_sessions) ||
+    !Array.isArray(response?.server_sessions)
+  ) {
+    // Sem confirmação do pareamento atual, só os dados locais podem permanecer.
     return {
-      sessions: previous,
-      error: previous.length ? "refresh" : "initial",
+      localSessions: previous.localSessions,
+      serverSessions: [],
+      serverScope: "",
+      error: previous.localSessions.length ? "refresh" : "initial",
     };
   }
-  const staleLocal = response.local_error
-    ? previous.filter((item) => item.source === "local")
-    : [];
-  const sessions = mergeProcessedSessions(response.sessions, staleLocal);
-  const failed = response.local_error || response.server_error;
-  return {
-    sessions,
-    error: failed ? (sessions.length ? "partial" : "initial") : "",
-  };
+
+  const serverScope = response.server_scope || "";
+  const reuseServer =
+    !response.server_connected &&
+    response.server_retryable &&
+    serverScope &&
+    serverScope === previous.serverScope;
+  const localSessions = response.local_error
+    ? previous.localSessions
+    : response.local_sessions;
+  const serverSessions = response.server_connected
+    ? response.server_sessions
+    : reuseServer
+      ? previous.serverSessions
+      : [];
+  let error = "";
+  if (response.server_error || response.local_error) {
+    if (reuseServer && serverSessions.length) {
+      error = "refresh";
+    } else {
+      error =
+        localSessions.length || serverSessions.length ? "partial" : "initial";
+    }
+  }
+  return { localSessions, serverSessions, serverScope, error };
 }
 
 let uidCounter = 0;
