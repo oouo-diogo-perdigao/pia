@@ -2,6 +2,8 @@
 
 ## [0008 - Instaladores e atualização por usuário] - Em desenvolvimento
 
+- O instalador Windows inclui um lançador sem console, atalhos por usuário e as ferramentas de áudio. O pacote Debian oferece o comando `pia`, entrada no menu de aplicativos e uma semente local para cada usuário.
+- A inicialização no login usa o lançador instalado em cada plataforma. Um clone de desenvolvimento continua usando `start.sh`.
 - A construção de releases estáveis usa o frontend da tag e confere o mesmo bundle no instalador Windows, no pacote Debian e no pacote de atualização.
 - O manifesto informa os endereços e hashes SHA-256 dos três pacotes. A publicação verifica os cinco arquivos antes de tornar a release pública e permite retomar um envio interrompido.
 
