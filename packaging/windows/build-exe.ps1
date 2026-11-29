@@ -67,16 +67,19 @@ try {
         $expanded = Join-Path $stage ('expanded-' + $entry.Name)
         Expand-Archive -LiteralPath $archive -DestinationPath $expanded
         $toolRoot = Join-Path $expanded $tool.directory
-        foreach ($file in $tool.required) {
-            if (!(Test-Path -LiteralPath (Join-Path $toolRoot $file) -PathType Leaf)) {
+        $toolOutput = if ($entry.Name -eq 'uv') { $tools.FullName } else { Join-Path $tools.FullName $entry.Name }
+        $toolPatterns = @($tool.required)
+        if ($tool.support) { $toolPatterns += $tool.support }
+        foreach ($file in $toolPatterns) {
+            $folder = Split-Path -Parent $file
+            $source = if ($folder) { Join-Path $toolRoot $folder } else { $toolRoot }
+            $toolFiles = @(Get-ChildItem -LiteralPath $source -Filter (Split-Path -Leaf $file) -File)
+            if (!$toolFiles.Count) {
                 throw "Ferramenta $($entry.Name) incompleta: $file"
             }
-        }
-        if ($entry.Name -eq 'uv') {
-            Copy-Item -LiteralPath (Join-Path $toolRoot 'uv.exe') -Destination $tools.FullName
-        }
-        else {
-            Copy-Item -LiteralPath (Get-Item -LiteralPath $toolRoot).FullName -Destination (Join-Path $tools.FullName $entry.Name) -Recurse
+            $destination = if ($folder) { Join-Path $toolOutput $folder } else { $toolOutput }
+            $null = New-Item -ItemType Directory -Path $destination -Force
+            Copy-Item -LiteralPath $toolFiles.FullName -Destination $destination
         }
         foreach ($notice in $tool.notices) {
             Copy-Item -LiteralPath (Get-VerifiedDownload $notice.name $notice.url $notice.sha256) -Destination $notices.FullName
