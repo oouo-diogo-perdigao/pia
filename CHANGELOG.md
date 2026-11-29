@@ -1,5 +1,10 @@
 # PIA Changelog
 
+## [0008 - Instaladores e atualização por usuário] - Em desenvolvimento
+
+- A construção de releases estáveis usa o frontend da tag e confere o mesmo bundle no instalador Windows, no pacote Debian e no pacote de atualização.
+- O manifesto informa os endereços e hashes SHA-256 dos três pacotes. A publicação verifica os cinco arquivos antes de tornar a release pública e permite retomar um envio interrompido.
+
 ## [0003 - Worker Python de Podcast em Duas Fases (Plano Pro / Enquete)] - 2026-11-19
 
 ### Added

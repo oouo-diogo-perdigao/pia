@@ -1,0 +1,117 @@
+name: Instaladores da PIA
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pia-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      commit: ${{ steps.source.outputs.commit }}
+      bundle: ${{ steps.bundle.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar a tag e identificar o commit
+        id: source
+        run: |
+          version=$(python3 packaging/release.py version "$GITHUB_REF_NAME")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: src/pia/frontend/package-lock.json
+      - name: Testar e compilar o frontend
+        working-directory: src/pia/frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Construir e conferir o pacote de atualização e o Debian
+        id: bundle
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          bundle_path=src/pia/assets/workspace.js
+          checksum=$(sha256sum "$bundle_path" | cut -d' ' -f1)
+          echo "sha=$checksum" >> "$GITHUB_OUTPUT"
+          python3 packaging/release.py payload "$GITHUB_REF_NAME"
+          tar -xOf "dist/pia-update-${VERSION}.tar.gz" "$bundle_path" | sha256sum | grep -Fqx "$checksum  -"
+          bash packaging/deb/build-deb.sh "$VERSION"
+          deb="dist/pia_${VERSION}_amd64.deb"
+          test "$(dpkg-deb -f "$deb" Package)" = pia
+          test "$(dpkg-deb -f "$deb" Version)" = "$VERSION"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/pia-deb"
+          test -x "$RUNNER_TEMP/pia-deb/usr/bin/pia"
+          mapfile -t bundles < <(find "$RUNNER_TEMP/pia-deb/usr/share/pia" -type f -path "*/$bundle_path")
+          test "${#bundles[@]}" -eq 1
+          printf '%s  %s\n' "$checksum" "${bundles[0]}" | sha256sum -c -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pia-linux
+          path: |
+            dist/*.deb
+            dist/pia-update-*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    needs: linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pia-linux
+          path: dist
+      - name: Construir e conferir o conteúdo do instalador
+        env:
+          VERSION: ${{ needs.linux.outputs.version }}
+          BUNDLE_SHA: ${{ needs.linux.outputs.bundle }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./packaging/windows/build-exe.ps1 $env:VERSION
+          $installer = Resolve-Path "dist/PIA-Setup-$env:VERSION.exe"
+          $destination = Join-Path $env:RUNNER_TEMP 'PIA package inspection'
+          $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$destination`"") -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Falha na instalação de teste ($($process.ExitCode))." }
+          $bundle = Join-Path $destination "releases/$env:VERSION/src/pia/assets/workspace.js"
+          if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ne $env:BUNDLE_SHA) { throw 'Bundle do EXE divergente.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pia-windows
+          path: dist/PIA-Setup-*.exe
+          if-no-files-found: error
+
+  publish:
+    runs-on: ubuntu-24.04
+    needs: [linux, windows]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pia-*
+          path: dist
+          merge-multiple: true
+      - name: Conferir a tag e os cinco arquivos e publicar a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_COMMIT: ${{ needs.linux.outputs.commit }}
+        run: python3 packaging/publish_release.py
