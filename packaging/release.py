@@ -61,10 +61,18 @@ def build_payload(root, directory, tag):
     version = version_for(tag)
     # Read only tracked paths. For the bundle use the bytes Vite just built.
     listing = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", *CONTENTS], cwd=root
+        ["git", "ls-files", "--stage", "-z", "--", *CONTENTS], cwd=root
     )
-    names = sorted(os.fsdecode(p) for p in listing.split(b"\0") if p)
-    missing = REQUIRED.difference(names)
+    modes = {}
+    for entry in listing.split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, _, stage = metadata.split()
+        if stage != b"0" or mode not in (b"100644", b"100755"):
+            raise ValueError("A distribuição requer arquivos regulares no índice Git.")
+        modes[os.fsdecode(name)] = int(mode[-3:], 8)
+    missing = REQUIRED.difference(modes)
     if missing:
         raise ValueError(
             "Arquivos obrigatórios ausentes: " + ", ".join(sorted(missing))
@@ -79,7 +87,7 @@ def build_payload(root, directory, tag):
                 gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0)
             )
             tar = stack.enter_context(tarfile.open(fileobj=gz, mode="w|"))
-            for name in names:
+            for name in sorted(modes):
                 path = root / name
                 if not path.is_file() or path.resolve() != path:
                     raise ValueError(f"Arquivo de distribuição inválido: {name}")
@@ -87,7 +95,7 @@ def build_payload(root, directory, tag):
                 info.size = path.stat().st_size
                 if name in REQUIRED and not info.size:
                     raise ValueError(f"Arquivo obrigatório vazio: {name}")
-                info.mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                info.mode = modes[name]
                 with path.open("rb") as source:
                     tar.addfile(info, source)
             marker = (json.dumps({"version": version}) + "\n").encode()

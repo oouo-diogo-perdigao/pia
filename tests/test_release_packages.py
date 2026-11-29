@@ -71,6 +71,11 @@ class PackageTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"from checkout")
             subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(
+                ["git", "update-index", "--chmod=+x", "src/launcher.py"],
+                cwd=root,
+                check=True,
+            )
             (root / release.BUNDLE).write_bytes(b"from build")
             (root / "src" / "local-only.txt").write_bytes(b"local")
             path = release.build_payload(root, root / "dist", TAG)
@@ -79,6 +84,8 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(
                     json.load(tar.extractfile("release.json")), {"version": "1.10.0"}
                 )
+                self.assertEqual(tar.getmember("src/launcher.py").mode, 0o755)
+                self.assertEqual(tar.getmember(release.BUNDLE).mode, 0o644)
                 self.assertNotIn("src/local-only.txt", tar.getnames())
                 self.assertIn("Plugins/example/pia.json", tar.getnames())
             digest = release.sha256(path)
