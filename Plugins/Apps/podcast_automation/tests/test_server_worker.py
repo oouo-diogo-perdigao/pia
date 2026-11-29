@@ -285,6 +285,168 @@ def test_prepare_retains_without_publishing_persists_no_secrets_and_is_idempoten
     assert calls == calls_before
 
 
+@pytest.mark.parametrize(
+    ("export_txt", "legacy"),
+    [(False, None), (True, None), (False, "mp3-only"), (True, "without-summary"),
+     (True, "empty-summary")],
+)
+def test_prepare_always_transcribes_and_summarizes_before_poll(tmp_path, export_txt, legacy):
+    calls, events = [], []
+    storage = FakeStorage()
+    account = _sample_account()
+    account["config"]["outputs"].update(
+        {"srt": False, "vtt": False, "txt": export_txt, "resumo.json": False}
+    )
+    work_dir = tmp_path / "work"
+    payload = {
+        "recordingId": "rec-format",
+        "archive": str(_create_recording_zip(tmp_path)),
+        "workDir": str(work_dir),
+        "account": account,
+    }
+    if legacy:
+        work_dir.mkdir()
+        legacy_artifacts = {"audio_path": str(work_dir / "old.mp3")}
+        Path(legacy_artifacts["audio_path"]).write_bytes(b"fake-mp3")
+        checkpoints = ["extracted", "audio_built", "prepared"]
+        if legacy in ("without-summary", "empty-summary"):
+            checkpoints.append("transcribed")
+        if legacy == "empty-summary":
+            checkpoints.append("summarized")
+            for name in ("roteiro_path", "srt_path", "vtt_path", "resumo_json_path"):
+                artifact = work_dir / name
+                artifact.write_text("fixture", encoding="utf-8")
+                legacy_artifacts[name] = str(artifact)
+        (work_dir / "state.json").write_text(
+            json.dumps({
+                "recordingId": payload["recordingId"],
+                "status": "prepared",
+                "artifactId": "legacy",
+                "campaign": "Eldoria",
+                "rssKey": "eldoria/rss.xml",
+                "artifacts": legacy_artifacts,
+                "checkpoints": checkpoints,
+                "summary": {"quick": "Resumo incompleto", "full": ""},
+            }),
+            encoding="utf-8",
+        )
+
+    prepared = server_worker.prepare_session(
+        payload,
+        emit=events.append,
+        storage_adapter=storage,
+        audio_factory=_make_fake_audio_factory(calls),
+        whisper_factory=_make_fake_whisper_factory(calls),
+        summary_factory=_make_fake_summary_factory(calls),
+        duration_fn=lambda _: 3600,
+    )
+    assert prepared["status"] == "prepared" and prepared["artifactId"] != "legacy"
+    assert prepared["summary"]["quick"] and prepared["summary"]["full"]
+    assert prepared["checkpoints"][-3:] == ["transcribed", "summarized", "prepared"]
+    assert calls.index("whisper_build") < calls.index("summary_generate")
+    assert len(prepared["suggestions"]) == 3
+    assert not storage.uploads
+
+    rss = SimpleNamespace(
+        updateRssTranscriptionFiles=lambda folder: {"success": True, "folders": [{"folder": folder}]}
+    )
+    published = server_worker.publish_session(
+        {
+            **payload,
+            "statePath": prepared["statePath"],
+            "artifactId": prepared["artifactId"],
+            "winnerTitle": "O Julgamento",
+        },
+        storage_adapter=storage,
+        rss_updater_factory=lambda _: rss,
+        update_audio_tag=lambda *_: None,
+    )
+    uploaded = {Path(key).suffix for _, key, _ in storage.uploads}
+    assert uploaded == ({".mp3", ".txt"} if export_txt else {".mp3"})
+    assert "Resumo" not in published["links"]
+
+
+@pytest.mark.parametrize(
+    ("starts_season", "other_audio", "expected"),
+    [(False, "S02E09", (2, 10)), (True, "S02E09", (3, 1)),
+     (True, "S03E01", (3, 2))],
+)
+def test_publish_uses_rss_and_uploaded_audio_to_fix_number_before_rename(
+    tmp_path, starts_season, other_audio, expected
+):
+    calls = []
+
+    class Storage(FakeStorage):
+        feed_season, feed_episode = 2, 7
+
+        def getObject(self, key):
+            assert key == "eldoria/rss.xml"
+            calls.append("feed")
+            return (
+                '<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>'
+                f'<item><itunes:season>{self.feed_season}</itunes:season>'
+                f'<itunes:episode>{self.feed_episode}</itunes:episode></item></channel></rss>'
+            ).encode()
+
+        def list_objects(self, prefix):
+            assert prefix == "eldoria/"
+            calls.append("objects")
+            return [{"Key": f"{prefix}Outra sessão - {other_audio}.mp3"}]
+
+    storage = Storage()
+    request = {
+        "recordingId": "rec-number",
+        "archive": str(_create_recording_zip(tmp_path)),
+        "workDir": str(tmp_path / "work"),
+        "account": _sample_account(),
+    }
+    prepared = server_worker.prepare_session(
+        request,
+        storage_adapter=storage,
+        audio_factory=_make_fake_audio_factory([]),
+        whisper_factory=_make_fake_whisper_factory([]),
+        summary_factory=_make_fake_summary_factory([]),
+        duration_fn=lambda _: 3600,
+    )
+    assert (prepared["season"], prepared["episode"]) == (2, 7)
+
+    request.update(
+        statePath=prepared["statePath"],
+        artifactId=prepared["artifactId"],
+        winnerTitle="O Julgamento",
+        recordingMetadata={"startsSeason": starts_season},
+    )
+    state_path = Path(prepared["statePath"])
+    season, episode = expected
+    expected_code = f"S{season:02d}E{episode:02d}"
+
+    def fail_during_tagging(audio_path, title):
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        assert "numbered" in state["checkpoints"] and "renamed" not in state["checkpoints"]
+        assert (state["season"], state["episode"]) == expected
+        assert expected_code in audio_path.name and audio_path.is_file()
+        raise OSError("falha simulada durante a edição de tags")
+
+    with pytest.raises(OSError, match="simulada"):
+        server_worker.publish_session(request, storage_adapter=storage, update_audio_tag=fail_during_tagging)
+
+    storage.feed_season, storage.feed_episode = 6, 9
+    request["recordingMetadata"]["startsSeason"] = not starts_season
+    rss = SimpleNamespace(
+        updateRssTranscriptionFiles=lambda folder: {"success": True, "folders": [{"folder": folder}]}
+    )
+    published = server_worker.publish_session(
+        request,
+        storage_adapter=storage,
+        rss_updater_factory=lambda _: rss,
+        update_audio_tag=lambda *_: None,
+    )
+    assert (published["season"], published["episode"]) == expected
+    assert expected_code in published["links"]["MP3"]
+    assert server_worker.publish_session(request, storage_adapter=storage)["alreadyPublished"]
+    assert calls == ["feed", "objects"]
+
+
 @pytest.mark.parametrize("export_summary", [True, False])
 def test_publish_applies_winner_title_rebuilds_feed_matches_notification_text_and_is_idempotent(
     tmp_path, export_summary
