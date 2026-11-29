@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PIA
+Comment=Assistente pessoal PIA
+Exec=/usr/bin/pia
+TryExec=/usr/bin/pia
+Icon=pia
+Terminal=false
+Categories=Utility;
