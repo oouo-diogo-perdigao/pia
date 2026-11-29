@@ -1,7 +1,4 @@
-"""Liga ou desliga a entrada da PIA no login.
-
-Em ambos os sistemas o login executa start.sh, o mesmo comando usado manualmente.
-"""
+"""Liga ou desliga a entrada da PIA no login com o lançador da instalação ou do clone."""
 
 from __future__ import annotations
 
@@ -14,6 +11,7 @@ from src.config_paths import BASE_DIR
 
 DESKTOP_NAME = "piaSAT.desktop"
 SHORTCUT_NAME = "PIA.lnk"
+LINUX_LAUNCHER = Path("/usr/bin/pia")
 # Atalhos antigos que abriam só o servidor, sem a bandeja.
 OLD_WINDOWS_SHORTCUTS = ("piaServer.lnk", "piaSATServer.lnk")
 
@@ -23,14 +21,27 @@ def project_dir() -> Path:
 
 
 def linux_desktop_file() -> Path:
-    return Path.home() / ".config" / "autostart" / DESKTOP_NAME
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    if not config_home.is_absolute():
+        config_home = Path.home() / ".config"
+    return config_home / "autostart" / DESKTOP_NAME
 
 
 def windows_startup_dir() -> Path:
-    appdata = os.environ.get("APPDATA", "")
-    return (
-        Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-    )
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as key:
+            path = Path(os.path.expandvars(winreg.QueryValueEx(key, "Startup")[0]))
+            if path.is_absolute():
+                return path
+    except (ImportError, OSError):
+        pass
+    appdata = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    return appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
 
 
 def git_bash() -> Path:
@@ -53,16 +64,40 @@ def git_bash() -> Path:
     raise RuntimeError("Git Bash não encontrado. Execute install.sh pelo Git Bash.")
 
 
+def installed_launcher(
+    project: Path, *, windows: bool, require_exists: bool = True
+) -> Path | None:
+    if project.parent.name != "releases" or not (project / "release.json").is_file():
+        return None
+    launcher = project.parent.parent / "PIA.exe" if windows else LINUX_LAUNCHER
+    if require_exists and not launcher.is_file():
+        raise RuntimeError(f"Lançador da instalação não encontrado: {launcher}")
+    return launcher
+
+
+def _desktop_exec_arg(path: Path) -> str:
+    argument = str(path).replace("\\", "\\\\").replace("%", "%%")
+    for character in ('"', "`", "$"):
+        argument = argument.replace(character, "\\" + character)
+    # A chave Exec aplica o escape geral do Desktop Entry antes das aspas.
+    return '"' + argument.replace("\\", "\\\\") + '"'
+
+
 def desktop_contents(project: Path, *, enabled: bool) -> str:
-    script = project / "start.sh"
+    launcher = installed_launcher(project, windows=False, require_exists=enabled)
+    if launcher:
+        command, directory, icon = _desktop_exec_arg(launcher), launcher.parent, "pia"
+    else:
+        command = "bash " + _desktop_exec_arg(project / "start.sh")
+        directory, icon = project, project / "src" / "images" / "pia.png"
     flag = "true" if enabled else "false"
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Name=PIA\n"
-        f'Exec=bash "{script}"\n'
-        f"Path={project}\n"
-        f"Icon={project / 'src' / 'images' / 'pia.png'}\n"
+        f"Exec={command}\n"
+        f"Path={directory}\n"
+        f"Icon={icon}\n"
         "Terminal=false\n"
         f"X-GNOME-Autostart-enabled={flag}\n"
         "X-GNOME-Autostart-Delay=5\n"
@@ -112,21 +147,29 @@ def _set_windows(enabled: bool) -> bool:
         shortcut.unlink(missing_ok=True)
         return True
 
-    exe = git_bash()
-    arguments = '--noprofile --norc "' + (project_dir() / "start.sh").as_posix() + '"'
+    project = project_dir()
+    exe = installed_launcher(project, windows=True)
+    if exe:
+        arguments = ""
+        working_directory = exe.parent
+    else:
+        exe = git_bash()
+        arguments = '--noprofile --norc "' + (project / "start.sh").as_posix() + '"'
+        working_directory = project
 
     command = (
         "$shell = New-Object -ComObject WScript.Shell; "
         f"$link = $shell.CreateShortcut({_ps(shortcut)}); "
         f"$link.TargetPath = {_ps(exe)}; "
         f"$link.Arguments = {_ps(arguments)}; "
-        f"$link.WorkingDirectory = {_ps(project_dir())}; "
+        f"$link.WorkingDirectory = {_ps(working_directory)}; "
         "$link.WindowStyle = 7; "
         "$link.Save()"
     )
     subprocess.run(
         ["powershell", "-NoProfile", "-Command", command],
         check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return True
 
