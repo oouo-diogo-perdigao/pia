@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+
+if [ "$(id -u)" -eq 0 ]; then
+  printf '%s\n' 'Abra a PIA com seu usuário, sem sudo.' >&2
+  exit 1
+fi
+
+launcher=$(readlink -f -- "$0")
+base=$(dirname -- "$launcher")/../share/pia
+base=$(cd -- "$base" && pwd -P)
+case ${XDG_DATA_HOME:-} in
+  /*) app_home="$XDG_DATA_HOME/pia" ;;
+  *) app_home="${HOME:?HOME deve apontar para o diretório do usuário}/.local/share/pia" ;;
+esac
+case $app_home in
+  /*) ;;
+  *) printf '%s\n' 'O diretório de dados da PIA precisa ser absoluto.' >&2; exit 1 ;;
+esac
+
+umask 077
+mkdir -p -- "$app_home"
+uv="$app_home/uv"
+bootstrap="$app_home/bootstrap.py"
+
+# The installed updater uses these stable paths outside the replaceable slots.
+link_installed_file() {
+  if [ "$(readlink -- "$2" 2>/dev/null || :)" != "$1" ]; then
+    ln -sfnT -- "$1" "$2"
+  fi
+}
+link_installed_file "$base/tools/uv" "$uv"
+link_installed_file "$base/bootstrap.py" "$bootstrap"
+export PATH="$base/tools:$PATH"
+export UV_PYTHON_INSTALL_DIR="$app_home/runtime/python"
+export UV_CACHE_DIR="$app_home/cache/uv"
+
+# Use the pinned uv release's official URLs and embedded Python checksums.
+unset UV_PYTHON_INSTALL_MIRROR UV_PYTHON_DOWNLOADS_JSON_URL UV_INSECURE_HOST UV_PYTHON_CACHE_DIR
+unset UV_PYTHON_PREFERENCE UV_NO_MANAGED_PYTHON
+find_python() {
+  "$uv" --no-config python find --no-project --managed-python --no-python-downloads 3.12
+}
+if ! python=$(find_python 2>/dev/null); then
+  "$uv" --no-config python install --no-bin 3.12
+  python=$(find_python)
+fi
+
+export UV_PYTHON="$python"
+exec "$python" "$bootstrap" --home "$app_home" --seed "$base/seed" "$@"

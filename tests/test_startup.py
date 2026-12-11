@@ -16,6 +16,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class LauncherTests(unittest.TestCase):
+    def setUp(self):
+        # Also isolate direct `python -m unittest`, where conftest is not loaded.
+        profile = tempfile.TemporaryDirectory(prefix="pia-startup-profile-")
+        self.addCleanup(profile.cleanup)
+        isolated_path = patch.object(
+            launcher,
+            "user_path",
+            side_effect=lambda *parts: Path(profile.name).joinpath(*parts),
+        )
+        isolated_path.start()
+        self.addCleanup(isolated_path.stop)
+
     def test_os_lock_prevents_duplicates_and_releases(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "pia.lock"

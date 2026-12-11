@@ -16,6 +16,7 @@ import {
   MultiSelect,
   Paper,
   SegmentedControl,
+  ScrollArea,
   Select,
   SimpleGrid,
   Skeleton,
@@ -27,6 +28,7 @@ import {
   Textarea,
   TextInput,
   Title,
+  VisuallyHidden,
 } from "@mantine/core";
 import {
   AlertTriangle,
@@ -74,7 +76,10 @@ import {
   campaignsListToObject,
   formatMegabytesHelp,
   formatMinutesHelp,
+  formatSessionCode,
+  mergeProcessedSessions,
   nextUid,
+  processedHistoryResult,
   participantsToConfig,
   validateCampaigns,
   validateParticipants,
@@ -141,6 +146,157 @@ function focusField(fieldId) {
 const id = "podcast_automation",
   call = (action, data = {}) => appApi(id, action, data);
 
+const publicationLinks = [
+  ["MP3", "mp3"],
+  ["Transcrição TXT", "Transcrição", "txt"],
+  ["Resumo", "summary"],
+  ["RSS", "rss"],
+  ["Transcrições gerais", "transcripts"],
+];
+const publicationDate = new Intl.DateTimeFormat("pt-BR", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
+
+function ProcessedSessions({ items, loading, error, onRefresh }) {
+  let message = "";
+  if (loading) {
+    message = items.length
+      ? "Atualizando sessões processadas…"
+      : "Carregando sessões processadas…";
+  } else if (error === "initial") {
+    message = "Não foi possível carregar as sessões processadas.";
+  } else if (error === "refresh") {
+    message =
+      "Não foi possível atualizar. Exibindo os últimos dados carregados.";
+  } else if (error === "partial") {
+    message =
+      "Algumas sessões podem não aparecer. Não foi possível atualizar todas as fontes.";
+  } else if (!items.length) {
+    message = "Nenhuma sessão processada até o momento.";
+  }
+
+  return (
+    <Paper
+      component="section"
+      aria-labelledby="podcast-processed-sessions"
+      withBorder
+      p="lg"
+    >
+      <Stack gap="sm">
+        <Group justify="space-between">
+          <Title order={3} id="podcast-processed-sessions">
+            Últimas sessões processadas
+          </Title>
+          <Button
+            variant="light"
+            aria-disabled={loading}
+            onClick={() => {
+              if (!loading) onRefresh();
+            }}
+          >
+            {error ? "Tentar novamente" : "Atualizar"}
+          </Button>
+        </Group>
+        <div role="status">
+          {message && (
+            <Text size="sm" c={error && !loading ? "yellow" : "dimmed"}>
+              {message}
+            </Text>
+          )}
+        </div>
+        {items.length > 0 && (
+          <ScrollArea.Autosize mah={420} type="auto" aria-busy={loading}>
+            <Stack
+              component="ul"
+              gap="sm"
+              m={0}
+              p={0}
+              style={{ listStyle: "none" }}
+            >
+              {items.map((item, index) => {
+                const code = formatSessionCode(item.season, item.episode);
+                const date = Date.parse(item.publishedAt);
+                return (
+                  <Paper
+                    component="li"
+                    withBorder
+                    p="md"
+                    key={
+                      item.links.MP3 ||
+                      item.links.mp3 ||
+                      item.id ||
+                      `${item.title}-${index}`
+                    }
+                    style={{ overflowWrap: "anywhere" }}
+                  >
+                    <Text fw={600}>{item.title}</Text>
+                    <Group gap="xs" mt={4}>
+                      {item.campaign && (
+                        <Text size="sm" fw={500}>
+                          {item.campaign}
+                        </Text>
+                      )}
+                      {code && <Text size="sm">{code}</Text>}
+                      <Text size="sm" c="dimmed">
+                        {item.source === "server" ? "Servidor" : "Craig local"}
+                      </Text>
+                      {Number.isFinite(date) && (
+                        <Text
+                          component="time"
+                          dateTime={item.publishedAt}
+                          size="sm"
+                          c="dimmed"
+                        >
+                          {publicationDate.format(date)}
+                        </Text>
+                      )}
+                    </Group>
+                    <Text size="sm" mt="xs">
+                      {item.destination
+                        ? `Destino: ${item.destination}`
+                        : "Destino não informado"}
+                    </Text>
+                    <Group gap="sm" mt="xs">
+                      {publicationLinks.map(([label, ...aliases]) => {
+                        const url = [label, ...aliases]
+                          .map((key) => item.links[key])
+                          .find(Boolean);
+                        return url ? (
+                          <Anchor
+                            key={label}
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            size="sm"
+                          >
+                            {label}{" "}
+                            <ExternalLink size={12} aria-hidden="true" />
+                            <VisuallyHidden> (abre em nova aba)</VisuallyHidden>
+                          </Anchor>
+                        ) : (
+                          <Text
+                            key={label}
+                            component="span"
+                            size="sm"
+                            c="dimmed"
+                          >
+                            {label}: Não disponível
+                          </Text>
+                        );
+                      })}
+                    </Group>
+                  </Paper>
+                );
+              })}
+            </Stack>
+          </ScrollArea.Autosize>
+        )}
+      </Stack>
+    </Paper>
+  );
+}
+
 export default function Podcast({ sub = "principal" }) {
   const { navigate, route, openServerConnector } = usePia(),
     [config, setConfig] = useState(null),
@@ -151,6 +307,14 @@ export default function Podcast({ sub = "principal" }) {
     [picker, setPicker] = useState(null),
     [editor, setEditor] = useState(""),
     [logs, setLogs] = useState(""),
+    [history, setHistory] = useState({
+      localSessions: [],
+      serverSessions: [],
+      serverScope: "",
+      loading: true,
+      error: "",
+    }),
+    [recentLocalSessions, setRecentLocalSessions] = useState([]),
     [pipeline, setPipeline] = useState({ stages: [], artifacts: [] }),
     [running, setRunning] = useState(false),
     [job, setJob] = useState(null),
@@ -198,6 +362,30 @@ export default function Podcast({ sub = "principal" }) {
     [leaveModal, setLeaveModal] = useState(null);
 
   const source = useRef();
+  const historyRequest = useRef(0);
+  const loadHistory = useCallback(async () => {
+    const request = ++historyRequest.current;
+    setHistory((old) => ({ ...old, loading: true }));
+    let response;
+    try {
+      response = await call("processed-sessions");
+    } catch {
+      // O histórico local continua disponível se a API do app falhar.
+    }
+    if (request !== historyRequest.current) return;
+    setHistory((old) => ({
+      ...processedHistoryResult(old, response),
+      loading: false,
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (sub !== "principal") return;
+    loadHistory();
+    return () => {
+      historyRequest.current += 1;
+    };
+  }, [sub, loadHistory]);
   const opts = config?.integrations || {},
     outputs = config?.outputs || {},
     patch = (key, value) =>
@@ -233,6 +421,11 @@ export default function Podcast({ sub = "principal" }) {
           setLogs((old) => (old + event.text + "\n").slice(-300000));
         if (event.type === "log-clear") setLogs("");
         if (event.type === "pipeline") setPipeline(event.value);
+        if (event.type === "processed-session") {
+          setRecentLocalSessions((old) =>
+            mergeProcessedSessions([event.session], old).slice(0, 100),
+          );
+        }
         if (["done", "error"].includes(event.type)) {
           setRunning(false);
           if (event.type === "done") {
@@ -595,9 +788,45 @@ export default function Podcast({ sub = "principal" }) {
     );
   }
 
+  const navigation = (
+    <Group>
+      <Nav active={sub === "principal"} onClick={() => changeSub("principal")}>
+        Principal
+      </Nav>
+      <Nav active={sub === "campaigns"} onClick={() => changeSub("campaigns")}>
+        Campanhas
+      </Nav>
+      <Nav active={sub === "settings"} onClick={() => changeSub("settings")}>
+        Configurações
+      </Nav>
+      <Nav active={sub === "about"} onClick={() => changeSub("about")}>
+        Sobre
+      </Nav>
+    </Group>
+  );
+  const historyItems = mergeProcessedSessions(
+    history.serverSessions,
+    history.localSessions,
+    recentLocalSessions,
+  );
+  const historyCard = sub === "principal" && (
+    <ProcessedSessions
+      items={historyItems}
+      loading={history.loading}
+      error={
+        history.error === "initial" && historyItems.length
+          ? "partial"
+          : history.error
+      }
+      onRefresh={loadHistory}
+    />
+  );
+
   if (configLoading && !config) {
     return (
       <Stack gap="md">
+        {navigation}
+        {historyCard}
         <Text>Carregando Podcast Automation…</Text>
         <Skeleton height={80} radius="md" />
         <Skeleton height={160} radius="md" />
@@ -607,24 +836,29 @@ export default function Podcast({ sub = "principal" }) {
 
   if (configError || !config) {
     return (
-      <Paper withBorder p="lg">
-        <Stack gap="sm">
-          <Group gap="xs">
-            <AlertTriangle size={20} color="var(--mantine-color-red-5)" />
-            <Title order={4}>
-              Não foi possível carregar as configurações do Podcast Automation.
-            </Title>
-          </Group>
-          {configError && (
-            <Text size="sm" c="dimmed">
-              {configError}
-            </Text>
-          )}
-          <Group>
-            <Button onClick={loadAll}>Tentar novamente</Button>
-          </Group>
-        </Stack>
-      </Paper>
+      <Stack gap="md">
+        {navigation}
+        {historyCard}
+        <Paper withBorder p="lg">
+          <Stack gap="sm">
+            <Group gap="xs">
+              <AlertTriangle size={20} color="var(--mantine-color-red-5)" />
+              <Title order={4}>
+                Não foi possível carregar as configurações do Podcast
+                Automation.
+              </Title>
+            </Group>
+            {configError && (
+              <Text size="sm" c="dimmed">
+                {configError}
+              </Text>
+            )}
+            <Group>
+              <Button onClick={loadAll}>Tentar novamente</Button>
+            </Group>
+          </Stack>
+        </Paper>
+      </Stack>
     );
   }
 
@@ -650,26 +884,8 @@ export default function Podcast({ sub = "principal" }) {
 
   return (
     <Stack gap="lg">
-      <Group>
-        <Nav
-          active={sub === "principal"}
-          onClick={() => changeSub("principal")}
-        >
-          Principal
-        </Nav>
-        <Nav
-          active={sub === "campaigns"}
-          onClick={() => changeSub("campaigns")}
-        >
-          Campanhas
-        </Nav>
-        <Nav active={sub === "settings"} onClick={() => changeSub("settings")}>
-          Configurações
-        </Nav>
-        <Nav active={sub === "about"} onClick={() => changeSub("about")}>
-          Sobre
-        </Nav>
-      </Group>
+      {navigation}
+      {historyCard}
 
       {sub === "campaigns" ? (
         <Stack gap="lg">
@@ -2274,7 +2490,11 @@ export default function Podcast({ sub = "principal" }) {
       ) : (
         <>
           <Paper withBorder p="lg">
-            <Group>
+            <Title order={3}>Processar gravações do modo antigo (Craig)</Title>
+            <Text size="sm" c="dimmed" mt="xs">
+              Use esta ferramenta local para gravações do modo antigo (Craig).
+            </Text>
+            <Group mt="md">
               <Button
                 id="process"
                 leftSection={<Play size={17} />}
@@ -2356,7 +2576,7 @@ export default function Podcast({ sub = "principal" }) {
           <Paper withBorder p="lg">
             <Group justify="space-between">
               <Title order={4}>
-                Gravações pendentes
+                Gravações pendentes (Craig)
                 {preview?.configured ? ` · ${preview.pending.length}` : ""}
               </Title>
               <Icon
@@ -2562,7 +2782,7 @@ export default function Podcast({ sub = "principal" }) {
                 <MultiSelect
                   className="grow"
                   label="Servidores / canais do Discord"
-                  description="Selecione os canais vinculados por /link. Vazio usa o canal padrão."
+                  description="Selecione os canais dos servidores vinculados por /bless. Vazio usa o canal padrão."
                   data={channels.map((c) => ({
                     value: c.channel,
                     label:

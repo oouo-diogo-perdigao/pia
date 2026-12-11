@@ -1,0 +1,12 @@
+Package: pia
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: PIA <diogopbritto@gmail.com>
+Depends: python3, sox, libsox-fmt-all, ffmpeg, libportaudio2, libxcb-cursor0, libxcb-xinerama0, libxkbcommon-x11-0, libegl1, libnss3, libasound2t64 | libasound2, libsecret-1-0, curl, ca-certificates
+Recommends: wl-clipboard, xclip, xdotool, gnome-keyring, dbus-x11
+Homepage: https://github.com/oouo-diogo-perdigao/pia
+Description: Assistente pessoal PIA Desktop
+ Inicia a PIA pelo menu de aplicativos ou pelo comando pia. A aplicação
+ e as atualizações são preparadas no espaço de cada usuário.

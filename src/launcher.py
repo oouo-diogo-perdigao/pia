@@ -11,10 +11,45 @@ import time
 from .config_paths import BASE_DIR
 from .profile_migration import initialize_profile
 from .instance import InstanceLock
+from . import updater
 
 _hotkey_lock = threading.Lock()
 _hotkey_listener = None
 _hotkey_managed = False
+
+
+def managed_readiness(server, home):
+    """Observe the actual HTTP bind and a callback in the GUI event loop.
+
+    The supervisor times out and restores the old release if either fails.
+    Development startup does not import Qt here or install this probe.
+    """
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication
+    from . import HTTPServer
+
+    listening = threading.Event()
+    original = HTTPServer.STTThreadingHTTPServer
+
+    class ListeningServer(original):
+        def server_activate(self):
+            super().server_activate()
+            listening.set()
+
+    HTTPServer.STTThreadingHTTPServer = ListeningServer
+    app = QApplication.instance() or QApplication(sys.argv)
+    timer = QTimer(app)
+
+    def ready():
+        if listening.is_set():
+            updater.signal_ready(home)
+            timer.stop()
+            updater.start_worker(home)
+
+    timer.timeout.connect(ready)
+    timer.start(100)
+    # Keep app/timer alive on the main stack until server.main returns.
+    return app, timer, original
 
 
 def start_hotkey_listener():
@@ -83,9 +118,17 @@ def run_desktop():
         with _hotkey_lock:
             _hotkey_managed = True
         start_hotkey_listener()
-        from .server import main as run_server
+        from . import server
 
-        run_server()
+        home = updater.managed_home(BASE_DIR)
+        probe = managed_readiness(server, home) if home else None
+        try:
+            server.main()
+        finally:
+            if probe:
+                from . import HTTPServer
+
+                HTTPServer.STTThreadingHTTPServer = probe[2]
     finally:
         stop_hotkey_listener()
         with _hotkey_lock:
@@ -94,6 +137,10 @@ def run_desktop():
 
 
 def start_background():
+    home = updater.managed_home(BASE_DIR)
+    if home:
+        updater.start_installed(home)
+        return
     if legacy_running():
         return
     lock = InstanceLock(user_path("pia.lock"))
@@ -169,6 +216,10 @@ def main():
         print(
             f"Python: {sys.executable}\nProjeto: {BASE_DIR}\nComando: python -m src.launcher --foreground"
         )
+        return
+    home = updater.managed_home(BASE_DIR)
+    if home and not os.environ.get("PIA_READY_NONCE"):
+        updater.start_installed(home)
         return
     if options.foreground:
         run_desktop()
