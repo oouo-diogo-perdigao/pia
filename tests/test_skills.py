@@ -15,6 +15,8 @@ import time
 import types
 import unittest
 from unittest.mock import Mock, MagicMock, patch
+
+from src import telemetry
 import wave
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -227,6 +229,7 @@ class PlayerTests(unittest.TestCase):
             logging=logging,
             Path=Path,
             BASE_DIR=ROOT,
+            telemetry=telemetry,
         )
         exec(
             compile(ast.Module(body=[node], type_ignores=[]), "TTSManager.py", "exec"),

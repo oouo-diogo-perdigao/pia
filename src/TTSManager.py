@@ -15,6 +15,7 @@ import json
 import logging as py_logging
 import urllib.request
 
+from src import telemetry
 from .config import (
     logging,
     PUBLIC_BASE_URL,
@@ -921,6 +922,7 @@ class TTSManager:
             raise RuntimeError(f"Falha ao converter áudio com ffmpeg: {error}")
         return proc.stdout
 
+    @telemetry.traced("tts.generate")
     def generate(
         self,
         text,

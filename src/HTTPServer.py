@@ -14,6 +14,7 @@ from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from src import telemetry
 from .TTSManager import TTSManager
 from .STTManager import STTManager
 from .ICEManager import ICEManager, OpenAIImageRequestError, decode_data_url
@@ -81,6 +82,10 @@ class HTTPServer(BaseHTTPRequestHandler):
     # ==============================================================================
     def _path(self) -> str:
         return urlsplit(self.path).path.rstrip("/") or "/"
+
+    def send_response(self, code, message=None) -> None:
+        self.telemetry_status = code
+        super().send_response(code, message)
 
     def send_cors_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -471,12 +476,15 @@ class HTTPServer(BaseHTTPRequestHandler):
         if not workspace_route(self):
             self.send_json(405, {"ok": False, "error": "Método não permitido."})
 
+    @telemetry.traced_http
     def do_PUT(self) -> None:
         self._route_workspace_mutation()
 
+    @telemetry.traced_http
     def do_PATCH(self) -> None:
         self._route_workspace_mutation()
 
+    @telemetry.traced_http
     def do_GET(self) -> None:
         from src.interop import route as interop_route
 
@@ -1060,6 +1068,7 @@ class HTTPServer(BaseHTTPRequestHandler):
         finally:
             iterator.close()
 
+    @telemetry.traced_http
     def do_POST(self) -> None:
         from src.interop import route as interop_route
 
@@ -2148,6 +2157,7 @@ class HTTPServer(BaseHTTPRequestHandler):
             logging.exception("Erro durante requisição POST HTTP.")
             self.send_json(500, {"ok": False, "error": str(exc)})
 
+    @telemetry.traced_http
     def do_DELETE(self):
         from src.pia.http import route as workspace_route
 
