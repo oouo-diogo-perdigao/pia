@@ -46,6 +46,7 @@ def timed_result(result):
     segments = result.get("segments")
     if (
         not isinstance(duration, (int, float))
+        or isinstance(duration, bool)
         or not math.isfinite(duration)
         or duration < 0
     ):

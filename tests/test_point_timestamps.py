@@ -12,6 +12,27 @@ class PointTimestampTests(unittest.TestCase):
             segments=segments,
         )
 
+    def test_boolean_duration_is_rejected_for_speech_and_silence(self):
+        for duration in (True, False):
+            for segments in ([], [dict(start=0, end=0.05, text="Fala.")]):
+                with self.subTest(duration=duration, segments=segments):
+                    with self.assertRaisesRegex(
+                        ValueError, "Duração real do áudio indisponível"
+                    ):
+                        timed_result(self.response(segments, duration=duration))
+
+    def test_numeric_duration_preserves_silence_and_speech(self):
+        for duration in (0, 0.0, 1, 1.0):
+            silence = self.response([], duration=duration)
+            with self.subTest(duration=duration):
+                self.assertEqual(timed_result(silence), silence)
+        for duration in (1, 1.0):
+            speech = self.response(
+                [dict(id=0, start=0, end=1, text="Fala.")], duration=duration
+            )
+            with self.subTest(duration=duration):
+                self.assertEqual(timed_result(speech), speech)
+
     def test_minimal_extension_bounded_by_next_real_start_and_idempotent(self):
         raw = self.response(
             [dict(start=2, end=2, text="Uma."), dict(start=2.01, end=4, text="Duas.")]
