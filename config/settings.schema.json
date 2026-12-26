@@ -670,5 +670,12 @@
     "default": "86400",
     "label": "Stt File Timeout Seconds",
     "link": "https://github.com/oouo-diogo-perdigao/pia#readme"
+  },
+  {
+    "name": "TELEMETRY_OTLP_ENDPOINT",
+    "type": "string",
+    "default": "",
+    "label": "Endereço para telemetria (OTLP HTTP, vazio desativa)",
+    "link": "https://github.com/oouo-diogo-perdigao/pia/blob/main/docs/PLATFORM_SERVICES.md#telemetria"
   }
 ]

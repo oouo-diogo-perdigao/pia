@@ -52,6 +52,20 @@ Inspeção e logs organiza Main, Apps, Bot, Connectors, Skills e Browser, com pa
 
 Abrir log usa o programa padrão na sessão nativa ou uma página de texto autenticada no navegador, permitindo consultar o arquivo completo. Limpar um arquivo altera apenas seu painel. O leitor detecta rotação/truncamento e não permite caminhos fora de logs/. Cada resposta incremental é limitada em bytes; o cursor permite continuar sem descartar linhas.
 
+## Telemetria
+
+A telemetria vem desligada. Para usar um coletor OpenTelemetry próprio, preencha `TELEMETRY_OTLP_ENDPOINT` nas configurações com o endereço OTLP HTTP, sem o caminho `/v1/...`, e reinicie a PIA. Deixe o campo vazio para desligar.
+
+A PIA nunca espera pelo coletor. Os dados entram em uma fila em memória com limite de 2.000 itens e uma thread separada faz o envio, com tempo limite de 3 segundos e intervalos de até 5 minutos entre tentativas. Com o coletor lento ou fora do ar, a PIA descarta os dados e continua funcionando.
+
+| Sinal | O que é enviado |
+| --- | --- |
+| Traces | Requisições HTTP com a rota sem identificadores, chamadas de IA, transcrição, geração de voz e tarefas de extensões: duração, provedor, modelo e resultado |
+| Logs | Nível, origem no código, texto fixo da mensagem, números, tipo do erro e pilha de chamadas |
+| Métricas | Memória, CPU, threads, tempo ligada e itens descartados |
+
+Falas, prompts, respostas, conteúdo e nomes de arquivos, parâmetros de URL e textos de exceções não são enviados. Os registros de transcrição, voz e IA continuam apenas no computador. A telemetria não abrange o processamento interno de cada extensão.
+
 ## Capturas
 
 O fluxo anterior foi restaurado: cada captura abre uma janela nova com seu identificador, carregando PNG/base64 pelo adaptador nativo. Foram removidos pré-carregamento, reutilização do editor, metadados paralelos e a rota binária experimental. O app continua solicitando /action/screen-all e a Mini permanece visível; não há espera para ocultá-la. O tempo real depende da captura do sistema e dos monitores.

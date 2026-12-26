@@ -5,6 +5,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import re
 import threading
+from src import telemetry
 from src.config_paths import BASE_DIR
 
 _lock = threading.RLock()
@@ -27,6 +28,9 @@ def write(identity, operation, outcome="ok"):
             logger.addHandler(handler)
             logger.setLevel(logging.INFO)
             logger.propagate = False
+    telemetry.event(
+        "Evento de extensão", plugin=identity, outcome=telemetry.safe_text(outcome)
+    )
     logger.info(
         "%s · %s", str(operation).replace("\r", " ").replace("\n", " ")[:2000], outcome
     )

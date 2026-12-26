@@ -7,7 +7,67 @@ on:
     branches: [main, develop]
 
 jobs:
+  changes:
+    name: Arquivos alterados
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.scope.outputs.python }}
+      react: ${{ steps.scope.outputs.react }}
+    steps:
+      - uses: actions/github-script@v8
+        id: scope
+        with:
+          script: |
+            core.setOutput('python', true);
+            core.setOutput('react', true);
+
+            const pr = context.payload.pull_request;
+            if (pr?.base.ref === 'main' || (!pr && context.ref !== 'refs/heads/develop')) return;
+
+            let files;
+            try {
+              if (pr) {
+                const params = {...context.repo, pull_number: pr.number};
+                const {data: current} = await github.rest.pulls.get(params);
+                if (current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha ||
+                    current.changed_files >= 3000) return;
+                files = await github.paginate(github.rest.pulls.listFiles, {...params, per_page: 100});
+                if (files.length !== current.changed_files) return;
+              } else {
+                if (context.payload.forced || /^0+$/.test(context.payload.before ?? '')) return;
+                const {data: comparison} = await github.rest.repos.compareCommitsWithBasehead({
+                  ...context.repo, basehead: `${context.payload.before}...${context.sha}`,
+                  per_page: 1,
+                });
+                if (!comparison.files || comparison.files.length >= 300) return;
+                files = comparison.files;
+              }
+            } catch (error) {
+              core.warning(`Executando a CI completa: a lista de arquivos não pôde ser verificada (HTTP ${error.status ?? 'indefinido'}).`);
+              return;
+            }
+
+            const paths = files.flatMap(file => [file.filename, file.previous_filename].filter(Boolean));
+            const documentation = path => /(^|\/)AGENTS\.md$/i.test(path)
+              || /^(?:docs\/.*|[^\/]+)\.(?:md|rst)$/i.test(path);
+
+            const classify = path => {
+              if (documentation(path)) return 'none';
+              if (/^src\/pia\/(?:frontend\/|assets\/|[^/]+\.(?:[cm]?js|jsx|tsx?|css|html)$)/.test(path)
+                  || /^Plugins\/.*\/web\/.*\.(?:[cm]?js|jsx|tsx?|css|html)$/.test(path)) return 'react';
+              if (/\.(?:py|pyi)$/.test(path) || /^(?:pyproject\.toml|uv\.lock)$/.test(path)) return 'python';
+              return 'both';
+            };
+            const changes = paths.map(classify);
+            core.setOutput('python', changes.includes('python') || changes.includes('both'));
+            core.setOutput('react', changes.includes('react') || changes.includes('both'));
+
   backend:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.python != 'false' }}
     name: Backend (Python)
     runs-on: ubuntu-24.04
     steps:
@@ -40,6 +100,8 @@ jobs:
         run: uv run --no-sync pytest tests/ -q
 
   frontend:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.react != 'false' }}
     name: Frontend (React)
     runs-on: ubuntu-24.04
     defaults:

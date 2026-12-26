@@ -6,6 +6,7 @@ import warnings
 import litellm
 
 from ..config import logging, logger_llm, LLM_REMOTE_COOLDOWN_SECONDS
+from src import telemetry
 from ..llm_routing import select_models
 
 os.environ["LITELLM_LOG"] = "ERROR"
@@ -73,9 +74,17 @@ class GenericAgent:
     def complete(self, messages, model=None, **options):
         for candidate, params in self._candidates(model):
             try:
-                response = litellm.completion(messages=messages, **options, **params)
-                if not response.choices:
-                    raise RuntimeError("Resposta LLM sem choices.")
+                with telemetry.span(
+                    "llm.complete",
+                    3,
+                    provider=candidate.provider,
+                    model=candidate.model,
+                ):
+                    response = litellm.completion(
+                        messages=messages, **options, **params
+                    )
+                    if not response.choices:
+                        raise RuntimeError("Resposta LLM sem choices.")
                 logger_llm.info(
                     "[LLM] provider=%s model=%s", candidate.provider, candidate.model
                 )
@@ -94,6 +103,10 @@ class GenericAgent:
         for candidate, params in self._candidates(model):
             emitted = False
             response = None
+            # Not entered: a generator must not change the caller's current span.
+            span = telemetry.span(
+                "llm.stream", 3, provider=candidate.provider, model=candidate.model
+            )
             try:
                 response = litellm.completion(
                     messages=messages, stream=True, **options, **params
@@ -123,11 +136,13 @@ class GenericAgent:
                 yield from pending
                 return
             except Exception as exc:
+                span.fail(exc)
                 self._failed(candidate, exc)
                 if emitted:
                     # Never restart a response after content/tool calls were sent.
                     raise
             finally:
+                span.end()
                 if response is not None and hasattr(response, "close"):
                     try:
                         response.close()
