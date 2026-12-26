@@ -13,6 +13,7 @@ import wave
 from src.stt_recovery import recover_segments, find_repetition
 from .transcription import timed_result
 from .STTManager import STTManager as LocalSTTManager, SATState
+from src import telemetry
 from .config import (
     logging,
     logger_stt,
@@ -160,6 +161,13 @@ class STTManager(LocalSTTManager):
         except queue.Empty:
             return super().get_result(timeout=timeout)
 
+    @telemetry.traced(
+        "stt.transcribe",
+        lambda args, result: {
+            "provider": result.get("provider"),
+            "failed": not result.get("ok"),
+        },
+    )
     def transcribe_request(
         self,
         audio_bytes: bytes,
@@ -333,6 +341,7 @@ class STTManager(LocalSTTManager):
         )
         return payload
 
+    @telemetry.traced("stt.remote", lambda args, result: {"provider": args[1]})
     def _transcribe_remote(
         self,
         provider: str,

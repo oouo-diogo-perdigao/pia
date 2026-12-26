@@ -2,6 +2,7 @@
 
 ## [0008 - Instaladores e atualização por usuário] - Em desenvolvimento
 
+- Telemetria opcional por OpenTelemetry, desligada por padrão: traces, logs sem conteúdo do usuário e métricas do processo. Falhas do coletor não afetam a PIA.
 - A PIA instalada verifica atualizações em segundo plano, confere SHA-256 e prepara a versão para a próxima abertura. Uma falha na partida restaura a versão anterior. Atualizações de código reutilizam o ambiente Python quando as dependências coincidem. Perfil, cache e logs permanecem disponíveis entre versões.
 - O instalador Windows inclui um lançador sem console, atalhos por usuário e as ferramentas de áudio. O pacote Debian oferece o comando `pia`, entrada no menu de aplicativos e uma semente local para cada usuário.
 - A primeira abertura no Windows e no Linux instala também o componente nativo `sherpa-onnx-core` exigido pelo reconhecimento de voz.

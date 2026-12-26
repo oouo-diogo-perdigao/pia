@@ -16,6 +16,7 @@ import types
 
 from src.config_paths import BASE_DIR, CONFIG_DIR
 from src.user_paths import user_path
+from src import telemetry
 from src.desktop_backend import DesktopBackend, environment_fields
 
 
@@ -28,6 +29,7 @@ class Job:
         self.cancelled = threading.Event()
         self.changed = threading.Condition()
         self.cancel_hooks = []
+        self.span = telemetry.span("job")
 
     def add_cancel_hook(self, callback):
         if callable(callback):
@@ -46,6 +48,11 @@ class Job:
             from src.plugin_logs import write
 
             write(self.plugin_identity, "job", kind)
+        if kind in ("done", "error"):
+            self.span.name = "job " + (getattr(self, "plugin_identity", None) or "chat")
+            if kind == "error":
+                self.span.fail()
+            self.span.end()
         with self.changed:
             if kind == "delta":
                 self.text += data["text"]

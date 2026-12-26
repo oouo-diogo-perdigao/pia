@@ -160,6 +160,7 @@ _stt_module.STTManager = _HybridSTTManager
 
 _keep_api_up_without_x_display()
 
+from src import telemetry
 from src.commands_loader import load_commands
 from src.HTTPServer import run_http_server
 from src.thread_wakeword import audio_listening_loop
@@ -175,6 +176,7 @@ def main() -> None:
     To avoid accidental process shutdown when a background thread crashes,
     the main thread keeps running while the overlay is active.
     """
+    telemetry.start()
     load_commands()
 
     # Keep HTTP server in background so overlay can stay in main thread.
