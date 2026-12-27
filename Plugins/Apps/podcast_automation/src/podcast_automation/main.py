@@ -48,6 +48,8 @@ def configure():
 
 
 def converter_data(valor) -> datetime:
+    if isinstance(valor, bool):
+        raise TypeError("data booleana não é um instante")
     if isinstance(valor, (int, float)):
         return datetime.fromtimestamp(valor, tz=timezone.utc)
 
