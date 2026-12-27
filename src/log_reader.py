@@ -30,6 +30,7 @@ def read_log(name, cursor=None, identity=None):
             cursor is None
             or identity != tag
             or not isinstance(cursor, int)
+            or isinstance(cursor, bool)
             or cursor < 0
             or cursor > stat.st_size
         )
