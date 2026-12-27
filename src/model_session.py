@@ -311,8 +311,11 @@ def fetch_provider_quota(provider: str, api_key: str | None = None) -> dict:
             if isinstance(data, dict):
                 total_credits = data.get("total_credits")
                 total_usage = data.get("total_usage")
-                if isinstance(total_credits, (int, float)) and isinstance(
-                    total_usage, (int, float)
+                if (
+                    isinstance(total_credits, (int, float))
+                    and not isinstance(total_credits, bool)
+                    and isinstance(total_usage, (int, float))
+                    and not isinstance(total_usage, bool)
                 ):
                     remaining = max(0.0, float(total_credits) - float(total_usage))
                     return {
@@ -325,7 +328,9 @@ def fetch_provider_quota(provider: str, api_key: str | None = None) -> dict:
                         "quota_checked_at": checked_at,
                     }
                 limit_remaining = data.get("limit_remaining")
-                if isinstance(limit_remaining, (int, float)):
+                if isinstance(limit_remaining, (int, float)) and not isinstance(
+                    limit_remaining, bool
+                ):
                     remaining = max(0.0, float(limit_remaining))
                     return {
                         "quota_available": True,
@@ -343,8 +348,10 @@ def fetch_provider_quota(provider: str, api_key: str | None = None) -> dict:
         if key_resp.status_code == 200:
             payload = key_resp.json() or {}
             data = payload.get("data") if isinstance(payload, dict) else None
-            if isinstance(data, dict) and isinstance(
-                data.get("limit_remaining"), (int, float)
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("limit_remaining"), (int, float))
+                and not isinstance(data.get("limit_remaining"), bool)
             ):
                 remaining = max(0.0, float(data["limit_remaining"]))
                 return {

@@ -183,6 +183,60 @@ class ModelSessionAndRoutingTests(unittest.TestCase):
                 q["quota_checked_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
             )
 
+    def test_openrouter_quota_rejects_boolean_balance_fields(self):
+        fake_vault = _FakeVaultStore({"OPENROUTER_API_KEY": "sk-or-test-123456"})
+
+        def quota_for(credits_data, key_data=None):
+            def fake_get(url, headers=None, timeout=None):
+                resp = MagicMock()
+                resp.status_code = 200
+                if str(url).endswith("/credits"):
+                    resp.json.return_value = {"data": credits_data}
+                else:
+                    resp.json.return_value = {"data": key_data or {}}
+                return resp
+
+            with (
+                patch.object(
+                    model_session,
+                    "setting",
+                    side_effect=lambda k, d="": fake_vault.data.get(k, d),
+                ),
+                patch.object(model_session.requests, "get", side_effect=fake_get),
+            ):
+                return model_session.fetch_provider_quota("openrouter")
+
+        boolean_cases = (
+            ({"total_credits": True, "total_usage": False}, None),
+            ({"total_credits": True, "total_usage": 7.651}, None),
+            ({"total_credits": 20.0, "total_usage": False}, None),
+            ({"limit_remaining": True}, None),
+            ({"limit_remaining": False}, None),
+            ({}, {"limit_remaining": True}),
+            ({}, {"limit_remaining": False}),
+        )
+        for credits_data, key_data in boolean_cases:
+            q = quota_for(credits_data, key_data)
+            self.assertFalse(q["quota_available"], msg=repr((credits_data, key_data)))
+            self.assertNotEqual(q["quota_status"], "available")
+            self.assertIsNone(q["quota_remaining"])
+
+        numeric = quota_for({"total_credits": 20.0, "total_usage": 7.651})
+        self.assertTrue(numeric["quota_available"])
+        self.assertAlmostEqual(numeric["quota_remaining"], 12.349, places=3)
+
+        credits_limit = quota_for({"limit_remaining": 4.5})
+        self.assertTrue(credits_limit["quota_available"])
+        self.assertAlmostEqual(credits_limit["quota_remaining"], 4.5, places=3)
+
+        key_limit = quota_for({}, {"limit_remaining": 3.25})
+        self.assertTrue(key_limit["quota_available"])
+        self.assertAlmostEqual(key_limit["quota_remaining"], 3.25, places=3)
+
+        zero = quota_for({"total_credits": 0, "total_usage": 0.0})
+        self.assertTrue(zero["quota_available"])
+        self.assertEqual(zero["quota_remaining"], 0.0)
+
     def test_connect_and_disconnect_api_key_lightweight_ux04(self):
         fake_vault = _FakeVaultStore()
 
