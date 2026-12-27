@@ -83,9 +83,7 @@ class RepetitionDetector:
         ):
             self.history.clear()
         self.previous_end = (
-            end
-            if isinstance(end, (int, float)) and not isinstance(end, bool)
-            else None
+            end if isinstance(end, (int, float)) and not isinstance(end, bool) else None
         )
         for local, match in enumerate(tokens(segment["text"])):
             self.history.append(
