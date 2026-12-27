@@ -77,11 +77,16 @@ class RepetitionDetector:
         start, end = segment.get("start"), segment.get("end")
         if (
             isinstance(start, (int, float))
+            and not isinstance(start, bool)
             and self.previous_end is not None
             and start - self.previous_end > 3
         ):
             self.history.clear()
-        self.previous_end = end if isinstance(end, (int, float)) else None
+        self.previous_end = (
+            end
+            if isinstance(end, (int, float)) and not isinstance(end, bool)
+            else None
+        )
         for local, match in enumerate(tokens(segment["text"])):
             self.history.append(
                 (normalized(match.group()), index, local, match.start())

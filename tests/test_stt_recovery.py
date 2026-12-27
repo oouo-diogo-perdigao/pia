@@ -7,6 +7,7 @@ import sys
 import unittest
 from src.stt_recovery import (
     RecoveryOptions,
+    RepetitionDetector,
     RepetitionRecoveryError,
     find_repetition,
     recover_segments,
@@ -310,6 +311,37 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result["provider"], "local")
         self.assertEqual(result["segments"][0]["start"], 12)
         fallback.assert_called_once()
+
+    def test_boolean_timestamps_are_not_audio_instants(self):
+        # end=True/False must not become previous_end and wipe history on a later start
+        for flag in (True, False):
+            self.assertIsNotNone(
+                find_repetition(
+                    [
+                        {"start": 0, "end": flag, "text": "tá " * 3},
+                        {"start": 10, "end": 12, "text": "tá " * 3},
+                    ]
+                )
+            )
+            detector = RepetitionDetector(RecoveryOptions())
+            detector.feed({"start": 0, "end": flag, "text": "ola"}, 0)
+            self.assertIsNone(detector.previous_end)
+
+        # start=True/False must not count as an instant that opens a false gap
+        for flag in (True, False):
+            detector = RepetitionDetector(RecoveryOptions())
+            detector.feed({"start": 0, "end": 0, "text": "tá " * 3}, 0)
+            detector.previous_end = -10
+            detector.feed({"start": flag, "end": 1, "text": "tá " * 3}, 1)
+            self.assertEqual(len(detector.history), 6)
+
+        # numeric zero remains a valid instant and still clears after a >3s gap
+        self.assertIsNone(
+            find_repetition([seg(0, 0, "tá " * 3), seg(10, 12, "tá " * 3)])
+        )
+        detector = RepetitionDetector(RecoveryOptions())
+        detector.feed({"start": 0, "end": 0.0, "text": "ola"}, 0)
+        self.assertEqual(detector.previous_end, 0.0)
 
 
 if __name__ == "__main__":
