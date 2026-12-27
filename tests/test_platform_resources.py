@@ -73,6 +73,22 @@ def test_logs_initial_tail_and_unlimited_session_delta(tmp_path, monkeypatch):
         log_reader.log_path("../outside.log")
 
 
+def test_logs_boolean_cursor_resets_to_tail(tmp_path, monkeypatch):
+    monkeypatch.setattr(log_reader, "BASE_DIR", tmp_path)
+    path = tmp_path / "logs/app.log"
+    path.parent.mkdir(parents=True)
+    path.write_text("hello world\n", encoding="utf-8")
+    first = log_reader.read_log("app.log")
+    assert first["text"] == "hello world\n" and first["reset"]
+    for flag in (True, False):
+        again = log_reader.read_log("app.log", flag, first["identity"])
+        assert again["reset"]
+        assert again["text"] == first["text"]
+    delta = log_reader.read_log("app.log", first["cursor"], first["identity"])
+    assert not delta["reset"]
+    assert delta["text"] == ""
+
+
 def test_media_sessions_do_not_stop_other_window_and_expire(monkeypatch):
     import src.media as module
 
